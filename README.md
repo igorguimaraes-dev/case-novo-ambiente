@@ -1,0 +1,44 @@
+# Novo Ambiente | Conferência de tabelas de preço
+
+Protótipo local que lê o PDF do case, aplica condições comerciais explícitas e gera um Excel rastreável. A interface permite consultar a fonte e registrar a decisão do analista.
+
+## Executar no Windows
+
+Com Python 3.12, execute na pasta do projeto.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py
+```
+
+Abra http://127.0.0.1:8000 e selecione **Nova importação** para enviar o PDF recebido no case. Se salvar o arquivo original como `Case_IA_Tabela_de_Precos_Exemplo.pdf` na raiz, também pode usar **Usar PDF do case**. O PDF do e-mail é fornecido localmente e também é necessário para executar os testes. Mantenha o servidor aberto durante a demonstração.
+
+1. Use **Para revisar** e abra a Grade 2 do Sofá Jatobá. Consulte a página 2 do PDF e registre a pendência, com responsável e observação.
+2. Pesquise **CAM-01** e abra **Couro**. Compare o preço impresso com a errata da página 4.
+3. Pesquise **ALE-65** e altere a data do pedido de 31/01/2027 para 01/02/2027 para ver o fim da promoção.
+4. Exporte a prévia em Excel. Volte a **Importações** para reabrir o lote e consultar as decisões registradas.
+
+As revisões são mantidas localmente em `data/lotes.sqlite`. Reimportar o mesmo conteúdo reutiliza o lote identificado pelo hash.
+
+## Gerar a planilha pela linha de comando
+
+```powershell
+.\.venv\Scripts\python.exe main.py --pdf Case_IA_Tabela_de_Precos_Exemplo.pdf --data 2027-01-04 --saida entrega/precos.xlsx
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+A aba **Preços** contém produto, variação, preço aplicável e situação de revisão. **Revisão** guarda evidências e decisões. **Controle** informa a data usada, os métodos por página e as condições comerciais. O valor suspeito permanece acompanhado de pendência. A decisão de conferência fica registrada, sem sobrescrever o preço de origem.
+
+## Implementação e escopo
+
+`engine.py` extrai texto posicionado com pdfplumber e usa PDFium e RapidOCR para as tabelas digitalizadas. Aplica erratas e datas com regras em Python. Os cálculos usam centavos inteiros após conversão decimal. OpenPyXL escreve o arquivo final. `app.py` serve a interface HTML, CSS e JavaScript e persiste lotes e decisões no SQLite. A execução funciona localmente com dependências instaladas.
+
+O extrator cobre os layouts observados no PDF fornecido. Páginas não reconhecidas, OCR vazio ou erratas incompatíveis deixam o lote incompleto. O preço é unitário em reais sem IPI, descontos e frete. A regra COM aparece nas condições gerais, sem criar variantes adicionais. O fluxo de revisão registra uma decisão por ocorrência e mantém o histórico no banco local. A liberação em ERP fica fora do protótipo.
+
+- [Mockup aprovado](docs/escopo-front-v2.png)
+- [Planejamento](docs/superpowers/plans/2026-12-17-case-novo-ambiente.md)
+- [Requisitos e arquitetura](docs/superpowers/plans/requisitos-e-arquitetura.md)
+- [Resumo das ferramentas](entrega/ferramentas.md)
+
+A planilha e a apresentação são arquivos de entrega separados. Para reconstruir a apresentação localmente, instale `reportlab` e rode `python entrega/gerar_apresentacao.py`.

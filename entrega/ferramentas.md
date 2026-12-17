@@ -1,0 +1,10 @@
+# Ferramentas usadas
+
+- **Python 3.12 e pdfplumber** para ler o texto posicionado e reconstruir as opções da tabela.
+- **PDFium e RapidOCR com ONNX Runtime** para renderizar e reconhecer a página digitalizada com um modelo de visão local.
+- **Python e OpenPyXL** para aplicar correções e vigências, detectar anomalias e exportar um XLSX com evidências.
+- **Flask, HTML, CSS, JavaScript e SQLite** para importar o PDF, comparar os preços com a fonte e registrar a revisão localmente.
+- **pytest e Playwright** para verificar regras de preço e percorrer o fluxo no navegador.
+- **ReportLab** para gerar o material de apresentação em PDF.
+
+O OCR reconhece os caracteres. Regras explícitas determinam qual preço se aplica, e a pessoa responsável registra a decisão quando o valor precisa ser confirmado. A execução roda localmente após a instalação das dependências.

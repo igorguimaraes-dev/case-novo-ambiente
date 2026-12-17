@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Revisão de preços | Novo Ambiente</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true">▱</span> Novo Ambiente</div>
+    <button class="text-button breadcrumb" id="history">Importações</button>
+    <span class="breadcrumb muted" id="crumb" hidden></span>
+    <button id="open-upload">＋ Nova importação</button>
+  </header>
+  <main>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="landing" class="landing">
+      <h1>Importações de preços</h1>
+      <p class="muted">Importe a tabela do fornecedor para conferir as variações e exportar os preços.</p>
+      <div class="actions">
+        <button class="primary" id="landing-upload">Importar PDF</button>
+        <button id="example">Usar PDF do case</button>
+      </div>
+      <div id="records"></div>
+    </section>
+    <section id="workspace" hidden>
+      <header class="summary">
+        <div>
+          <h1 id="supplier"></h1>
+          <p id="metadata" class="muted"></p>
+        </div>
+        <a class="button primary" id="export" download>Exportar Excel</a>
+      </header>
+      <div class="toolbar">
+        <div class="filters" aria-label="Filtrar por situação">
+          <button data-filter="all" aria-pressed="true">Todos <span></span></button>
+          <button data-filter="pending" aria-pressed="false">Para revisar <span></span></button>
+          <button data-filter="empty" aria-pressed="false">Sem preço <span></span></button>
+        </div>
+        <div class="query">
+          <input id="search" type="search" placeholder="Buscar código ou produto" aria-label="Buscar código ou produto">
+          <label class="date-filter">Data do pedido <input id="date" type="date"></label>
+        </div>
+      </div>
+      <div class="workspace" id="split">
+        <section class="grid" aria-label="Variações">
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Código</th><th>Produto</th><th>Variação</th><th class="money">Preço (R$)</th><th>Estado</th></tr></thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <footer class="table-footer">
+            <span id="range" class="muted"></span>
+            <div class="actions"><button id="previous" aria-label="Página anterior">‹</button><button id="next" aria-label="Próxima página">›</button></div>
+          </footer>
+        </section>
+        <aside id="inspector" aria-label="Revisão do item" hidden></aside>
+      </div>
+    </section>
+  </main>
+  <dialog id="upload">
+    <form id="upload-form">
+      <div class="dialog-title"><h2>Nova importação</h2><button type="button" id="close-upload" aria-label="Fechar">×</button></div>
+      <label>Arquivo PDF <input type="file" name="pdf" accept=".pdf,application/pdf" required></label>
+      <p class="muted">Selecione uma tabela no formato do case. Limite de 20 MB.</p>
+      <p id="upload-error" class="alert" role="alert" hidden></p>
+      <button class="primary" type="submit" id="upload-submit">Processar PDF</button>
+    </form>
+  </dialog>
+</body>
+</html>
