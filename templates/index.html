@@ -3,48 +3,116 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Revisão de preços | Novo Ambiente</title>
+  <title>{{ {"home": "Central de preços", "history": "Histórico de importações", "audit": "Histórico de alterações", "upload": "Nova importação", "review": "Revisão da tabela " ~ (table|default("")), "error": "Página não encontrada"}[view] }} | Novo Ambiente</title>
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/app.js" defer></script>
 </head>
-<body>
+<body data-view="{{ view }}"{% if lot_id is defined %} data-lot-id="{{ lot_id }}"{% endif %}>
   <header class="topbar">
-    <div class="brand"><span class="mark" aria-hidden="true">▱</span> Novo Ambiente</div>
-    <button class="text-button breadcrumb" id="history">Importações</button>
-    <span class="breadcrumb muted" id="crumb" hidden></span>
-    <button id="open-upload">＋ Nova importação</button>
+    <a class="brand-logo" href="https://design.novoambiente.com/" target="_blank" rel="noopener noreferrer" aria-label="Abrir o site da Novo Ambiente em outra aba">
+      <img src="{{ url_for('static', filename='novo-ambiente-logo.svg') }}" alt="Novo Ambiente" width="46" height="47">
+    </a>
+    <nav class="primary-nav" aria-label="Navegação principal">
+      <a href="{{ url_for('index') }}"{% if view == "home" %} aria-current="page"{% endif %}>Central de preços</a>
+      <a id="history" href="{{ url_for('imports_page') }}"{% if view == "history" %} aria-current="page"{% elif view in ["upload", "review", "audit"] %} aria-current="true"{% endif %}>Importações</a>
+    </nav>
+    {% if view == "review" %}<span class="breadcrumb muted" id="crumb">/ Tabela nº {{ table }}</span>{% endif %}
+    {% if view in ["history", "review", "audit"] %}<a class="button" id="open-upload" href="{{ url_for('new_import_page') }}">＋ Nova importação</a>{% endif %}
   </header>
   <main>
     <p id="notice" class="notice" role="status" hidden></p>
+    {% if view == "home" %}
     <section id="landing" class="landing">
-      <h1>Importações de preços</h1>
-      <p class="muted">Importe a tabela do fornecedor para conferir as variações e exportar os preços.</p>
-      <div class="actions">
-        <button class="primary" id="landing-upload">Importar PDF</button>
-        <button id="example" {% if not has_sample %}hidden{% endif %}>Usar PDF do case</button>
-      </div>
-      <div id="records"></div>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-content">
+          <p class="eyebrow">Gestão de preços</p>
+          <h1 id="hero-title">Tabelas de fornecedores</h1>
+          <p>Importe o PDF, confira as variações com a fonte e exporte os preços para Excel.</p>
+          <div class="actions">
+            <a class="button primary" id="landing-upload" href="{{ url_for('new_import_page') }}">↑ &nbsp; Importar PDF</a>
+            <button class="sample-button" id="example" {% if not has_sample %}hidden{% endif %}>Usar PDF do case</button>
+          </div>
+        </div>
+        <figure class="hero-art">
+          <img src="{{ url_for('static', filename='linha-nave.jpeg') }}" alt="Poltrona da Linha Nave em tecido ocre">
+          <figcaption><span>Linha Nave · Roberta Banqueri</span>
+            <a href="https://design.novoambiente.com/design-que-se-vive-a-novo-ambiente-na-dw15-semana-de-design-de-sao-paulo-2026/" target="_blank" rel="noopener">Journal Novo Ambiente ↗</a>
+          </figcaption>
+        </figure>
+      </section>
+      <section class="latest" id="latest-lot" aria-labelledby="latest-title" hidden>
+        <div>
+          <p class="eyebrow">Último lote</p>
+          <h2 id="latest-title"></h2>
+          <p id="latest-meta" class="muted"></p>
+        </div>
+        <dl class="lot-metrics">
+          <div><dt>Variações</dt><dd id="latest-total"></dd></div>
+          <div><dt>Pendências</dt><dd id="latest-pending"></dd></div>
+          <div><dt>Sem preço</dt><dd id="latest-missing"></dd></div>
+        </dl>
+        <a class="button primary" id="resume-lot">Continuar revisão →</a>
+      </section>
+      <a class="button history-link" href="{{ url_for('imports_page') }}">Ver histórico de importações →</a>
     </section>
-    <section id="workspace" hidden>
+    {% elif view == "history" %}
+      <section class="history" aria-labelledby="history-title">
+        <header class="history-header">
+          <div><h1 id="history-title" tabindex="-1">Histórico de importações</h1><p id="history-count" class="muted" aria-live="polite">Carregando importações…</p></div>
+          <div class="query">
+            <input id="history-search" type="search" placeholder="Buscar fornecedor ou tabela" aria-label="Buscar fornecedor ou tabela">
+            <select id="history-filter" aria-label="Filtrar importações">
+              <option value="all">Todos os estados</option>
+              <option value="pending">Com pendências</option>
+              <option value="incomplete">Incompletos</option>
+              <option value="missing">Preços a preencher</option>
+              <option value="complete">Concluídos</option>
+            </select>
+            <a class="button" href="{{ url_for('audit_page') }}">Histórico de alterações →</a>
+          </div>
+        </header>
+        <div class="table-scroll">
+          <table class="history-table">
+            <thead><tr><th scope="col">Fornecedor</th><th scope="col">Tabela</th><th scope="col">Vigência</th><th scope="col">Importado em</th><th scope="col">Estado</th><th scope="col"><span class="sr-only">Ações</span></th></tr></thead>
+            <tbody id="records"></tbody>
+          </table>
+        </div>
+      </section>
+      <dialog id="delete-lot" class="confirm-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+        <h2 id="delete-title">Excluir lote?</h2>
+        <p id="delete-description">O PDF importado e as revisões de <strong id="delete-lot-name"></strong> serão removidos do aplicativo.</p>
+        <p id="delete-error" class="alert" role="alert" hidden></p>
+        <div class="actions">
+          <button type="button" id="cancel-delete" autofocus>Cancelar</button>
+          <button type="button" class="primary" id="confirm-delete">Excluir lote</button>
+        </div>
+      </dialog>
+    {% elif view == "audit" %}
+    <a class="text-button" href="{{ url_for('imports_page') }}">← Histórico de importações</a>
+    {% include "audit.html" %}
+    {% elif view == "review" %}
+    <section id="workspace" aria-busy="true">
       <header class="summary">
         <div>
-          <h1 id="supplier"></h1>
+          <p class="eyebrow">Conferência de preços</p>
+          <h1 id="supplier">Carregando tabela…</h1>
           <p id="metadata" class="muted"></p>
         </div>
-        <a class="button primary" id="export" download>Exportar Excel</a>
+        <a class="button primary" id="export" download hidden>Exportar Excel</a>
       </header>
-      <div class="toolbar">
+      <div class="toolbar" id="review-toolbar" hidden>
         <div class="filters" aria-label="Filtrar por situação">
           <button data-filter="all" aria-pressed="true">Todos <span></span></button>
           <button data-filter="pending" aria-pressed="false">Para revisar <span></span></button>
           <button data-filter="empty" aria-pressed="false">Sem preço <span></span></button>
+          <button data-filter="audit" aria-pressed="false">Alterações <span></span></button>
         </div>
         <div class="query">
           <input id="search" type="search" placeholder="Buscar código ou produto" aria-label="Buscar código ou produto">
           <label class="date-filter">Data do pedido <input id="date" type="date"></label>
         </div>
       </div>
-      <div class="workspace" id="split">
+      <div class="workspace" id="split" hidden>
         <section class="grid" aria-label="Variações">
           <div class="table-scroll">
             <table>
@@ -59,16 +127,32 @@
         </section>
         <aside id="inspector" aria-label="Revisão do item" hidden></aside>
       </div>
+      {% include "audit.html" %}
     </section>
-  </main>
-  <dialog id="upload">
-    <form id="upload-form">
-      <div class="dialog-title"><h2>Nova importação</h2><button type="button" id="close-upload" aria-label="Fechar">×</button></div>
-      <label>Arquivo PDF <input type="file" name="pdf" accept=".pdf,application/pdf" required></label>
-      <p class="muted">Selecione uma tabela no formato do case. Limite de 20 MB.</p>
+    {% elif view == "upload" %}
+    <section class="upload-page">
+      <a href="{{ url_for('imports_page') }}" class="back-link">← Histórico de importações</a>
+      <h1>Nova importação</h1>
+      <p class="muted">Selecione a tabela do fornecedor para extrair produtos, variações e preços.</p>
+    <form id="upload-form" class="upload-form">
+      <label class="drop-zone" id="drop-zone">
+        <input type="file" name="pdf" id="pdf-file" accept=".pdf,application/pdf" class="sr-only">
+        <span class="upload-glyph" aria-hidden="true">↑</span>
+        <strong id="file-label">Arraste o PDF ou clique para selecionar</strong>
+        <span class="muted">PDF de até 20 MB</span>
+      </label>
       <p id="upload-error" class="alert" role="alert" hidden></p>
       <button class="primary" type="submit" id="upload-submit">Processar PDF</button>
     </form>
-  </dialog>
+    {% if has_sample %}<button id="example" class="text-button example-link">Usar PDF do case</button>{% endif %}
+    </section>
+    {% elif view == "error" %}
+    <section class="upload-page">
+      <h1>Página não encontrada</h1>
+      <p class="muted">{{ message }}</p>
+      <a href="{{ url_for('index') }}" class="button primary history-link">Voltar ao início</a>
+    </section>
+    {% endif %}
+  </main>
 </body>
 </html>

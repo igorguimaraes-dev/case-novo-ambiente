@@ -10,7 +10,7 @@ from threading import Lock
 from flask import Flask, abort, jsonify, render_template, request, send_file
 from pdfplumber.utils.exceptions import PdfminerException
 
-from engine import SAMPLE, extract, page_image, priced, workbook
+from engine import SAMPLE, extract, manual_price_cents, page_image, priced, revision_changes, workbook
 
 
 def create_app(database=None):
@@ -32,22 +32,28 @@ def create_app(database=None):
             );
             CREATE TABLE IF NOT EXISTS reviews (
                 batch TEXT NOT NULL, item INTEGER NOT NULL, decision TEXT NOT NULL,
-                note TEXT NOT NULL, author TEXT NOT NULL, at TEXT NOT NULL
+                note TEXT NOT NULL, author TEXT NOT NULL, at TEXT NOT NULL, manual_price INTEGER
             );
             CREATE INDEX IF NOT EXISTS reviews_by_batch ON reviews(batch, item);
         """)
+        db.execute("BEGIN IMMEDIATE")
+        if "manual_price" not in {column["name"] for column in db.execute("PRAGMA table_info(reviews)")}:
+            db.execute("ALTER TABLE reviews ADD COLUMN manual_price INTEGER")
 
     def load_batch(identifier):
         with connect() as db:
             row = db.execute("SELECT * FROM batches WHERE id=?", (identifier,)).fetchone()
             if row is None:
                 abort(404, "Importação não encontrada.")
-            decisions = db.execute(
-                "SELECT * FROM reviews WHERE batch=? ORDER BY rowid", (identifier,)
-            )
-            review = {r["item"]: {k: r[k] for k in ("decision", "note", "author", "at")}
-                      for r in decisions}
-        return json.loads(row["payload"]), row["raw"], review
+            decisions = [dict(event) for event in db.execute(
+                "SELECT item, decision, note, author, at, manual_price FROM reviews WHERE batch=? ORDER BY rowid",
+                (identifier,),
+            )]
+            review = {event["item"]: {key: value for key, value in event.items() if key != "item"}
+                      for event in decisions}
+        batch = json.loads(row["payload"])
+        batch["imported_at"] = row["created"]
+        return batch, row["raw"], review, decisions
 
     def requested_date():
         raw = request.args.get("data")
@@ -61,11 +67,34 @@ def create_app(database=None):
     @app.errorhandler(413)
     def explain(error):
         message = "O arquivo deve ter até 20 MB." if error.code == 413 else error.description
+        if error.code == 404 and not request.path.startswith("/api/"):
+            return render_template("index.html", view="error", message=message), 404
         return jsonify(error=message), error.code
 
     @app.get("/")
     def index():
-        return render_template("index.html", has_sample=SAMPLE.is_file())
+        return render_template("index.html", view="home", has_sample=SAMPLE.is_file())
+
+    @app.get("/importacoes")
+    def imports_page():
+        return render_template("index.html", view="history")
+
+    @app.get("/importacoes/alteracoes")
+    def audit_page():
+        return render_template("index.html", view="audit")
+
+    @app.get("/importacoes/nova")
+    def new_import_page():
+        return render_template("index.html", view="upload", has_sample=SAMPLE.is_file())
+
+    @app.get("/lotes/<identifier>/revisao")
+    def review_page(identifier):
+        with connect() as db:
+            record = db.execute("SELECT payload FROM batches WHERE id=?", (identifier,)).fetchone()
+        if record is None:
+            abort(404, "Importação não encontrada.")
+        batch = json.loads(record["payload"])
+        return render_template("index.html", view="review", lot_id=identifier, table=batch["table"])
 
     @app.get("/healthz")
     def health():
@@ -77,11 +106,58 @@ def create_app(database=None):
     def history():
         with connect() as db:
             records = db.execute("SELECT id, payload, created FROM batches ORDER BY created DESC").fetchall()
+            latest_reviews = db.execute("""
+                SELECT r.* FROM reviews r
+                JOIN (SELECT MAX(rowid) AS id FROM reviews GROUP BY batch, item) latest
+                ON r.rowid = latest.id
+            """).fetchall()
+        reviews = {}
+        for review in latest_reviews:
+            reviews.setdefault(review["batch"], {})[review["item"]] = dict(review)
         result = []
         for record in records:
             batch = json.loads(record["payload"])
+            items = priced(batch, reviews=reviews.get(record["id"]))
+            pending = sum(item["pending"] for item in items)
+            missing_prices = sum(item["price"] is None for item in items)
+            incomplete = bool(batch["issues"]) or not items
+            if incomplete:
+                status = "incomplete"
+            elif pending:
+                status = "pending"
+            elif missing_prices:
+                status = "missing"
+            else:
+                status = "complete"
             result.append(dict(id=record["id"], supplier=batch["supplier"], table=batch["table"],
-                               filename=batch["filename"], created=record["created"]))
+                               filename=batch["filename"], created=record["created"],
+                               start=batch["start"], total=len(items),
+                               pending=pending, missing_prices=missing_prices, status=status,
+                               reviewed=sum(not item["pending"] and item["review"].get("decision") == "Conferido"
+                                            for item in items),
+                               incomplete=incomplete))
+        return jsonify(result)
+
+    @app.get("/api/alteracoes")
+    def all_changes():
+        with connect() as db:
+            db.execute("BEGIN")
+            records = db.execute("""
+                SELECT b.id, b.payload, b.created FROM batches b
+                WHERE EXISTS (SELECT 1 FROM reviews r WHERE r.batch = b.id)
+                ORDER BY b.created DESC, b.rowid DESC
+            """).fetchall()
+            history_by_lot = {}
+            for event in db.execute("SELECT * FROM reviews ORDER BY rowid"):
+                history_by_lot.setdefault(event["batch"], []).append(dict(event))
+        result = []
+        for record in records:
+            batch = json.loads(record["payload"])
+            changes = revision_changes(batch, history_by_lot.get(record["id"], []))
+            if changes:
+                result.append(dict(sha256=record["id"], table=batch["table"], supplier=batch["supplier"],
+                                   start=batch["start"], filename=batch["filename"],
+                                   imported_at=record["created"], changes=changes))
         return jsonify(result)
 
     @app.post("/api/lotes")
@@ -109,13 +185,24 @@ def create_app(database=None):
 
     @app.get("/api/lotes/<identifier>")
     def detail(identifier):
-        batch, _, review = load_batch(identifier)
-        return jsonify(dict(batch, items=priced(batch, requested_date(), review)))
+        batch, _, review, decisions = load_batch(identifier)
+        return jsonify(dict(batch, items=priced(batch, requested_date(), review),
+                            changes=revision_changes(batch, decisions)))
+
+    @app.delete("/api/lotes/<identifier>")
+    def delete_batch(identifier):
+        with connect() as db, db:
+            deleted = db.execute("DELETE FROM batches WHERE id=?", (identifier,))
+            if not deleted.rowcount:
+                abort(404, "Importação não encontrada.")
+            db.execute("DELETE FROM reviews WHERE batch=?", (identifier,))
+        return jsonify(deleted=True)
 
     @app.post("/api/lotes/<identifier>/revisao/<int:item_id>")
     def save_review(identifier, item_id):
-        batch, _, _ = load_batch(identifier)
-        if not any(item["id"] == item_id for item in batch["items"]):
+        batch, _, reviews, _ = load_batch(identifier)
+        item = next((item for item in priced(batch, reviews=reviews) if item["id"] == item_id), None)
+        if item is None:
             abort(404, "Variação não encontrada.")
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
@@ -125,20 +212,41 @@ def create_app(database=None):
                 or not isinstance(author, str) or not author.strip()
                 or len(author) > 80 or len(note) > 1000 or not note.strip()):
             abort(400, "Informe o responsável e a observação para registrar a decisão.")
+        has_manual = "manual_price" in data
+        manual = data.get("manual_price")
+        if has_manual and not item["editable_price"]:
+            abort(400, "Marque a variação como pendente antes de editar um preço já extraído sem alertas.")
+        if manual is not None:
+            try:
+                manual = manual_price_cents(manual)
+            except ValueError as error:
+                abort(400, str(error))
+            if manual == item["source_price"]:
+                manual = None
         with connect() as db, db:
-            db.execute("INSERT INTO reviews VALUES (?, ?, ?, ?, ?, ?)",
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM batches WHERE id=?", (identifier,)).fetchone() is None:
+                abort(404, "Importação não encontrada.")
+            if not has_manual:
+                previous = db.execute(
+                    "SELECT manual_price FROM reviews WHERE batch=? AND item=? ORDER BY rowid DESC LIMIT 1",
+                    (identifier, item_id),
+                ).fetchone()
+                manual = previous["manual_price"] if previous else None
+            db.execute("""INSERT INTO reviews (batch, item, decision, note, author, at, manual_price)
+                          VALUES (?, ?, ?, ?, ?, ?, ?)""",
                        (identifier, item_id, decision, note.strip(), author.strip(),
-                        datetime.now(timezone.utc).isoformat(timespec="seconds")))
+                        datetime.now(timezone.utc).isoformat(timespec="seconds"), manual))
         return jsonify(saved=True)
 
     @app.get("/api/lotes/<identifier>/pdf")
     def original(identifier):
-        batch, raw, _ = load_batch(identifier)
+        batch, raw, _, _ = load_batch(identifier)
         return send_file(BytesIO(raw), mimetype="application/pdf", download_name=batch["filename"])
 
     @app.get("/api/lotes/<identifier>/pagina/<int:number>")
     def evidence(identifier, number):
-        batch, raw, _ = load_batch(identifier)
+        batch, raw, _, _ = load_batch(identifier)
         if not 1 <= number <= len(batch["pages"]):
             abort(404, "Página não encontrada.")
         image = BytesIO()
@@ -148,8 +256,8 @@ def create_app(database=None):
 
     @app.get("/api/lotes/<identifier>/excel")
     def excel(identifier):
-        batch, _, review = load_batch(identifier)
-        return send_file(BytesIO(workbook(batch, requested_date(), review)),
+        batch, _, review, decisions = load_batch(identifier)
+        return send_file(BytesIO(workbook(batch, requested_date(), review, revision_changes(batch, decisions))),
                          mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                          as_attachment=True, download_name=f"tabela-{batch['table']}-previa.xlsx")
 

@@ -1,0 +1,19 @@
+<section id="audit-view" class="audit-view" aria-labelledby="audit-title"{% if view == "review" %} hidden{% endif %}>
+  <header class="audit-heading">
+    <div>
+      {% if view == "audit" %}
+      <h1 id="audit-title">Histórico de alterações</h1>
+      <p class="muted">Abra uma tabela para consultar os produtos alterados.</p>
+      {% else %}
+      <h2 id="audit-title">Histórico de alterações do lote</h2>
+      <p class="muted">O Excel inclui todas as alterações desta tabela.</p>
+      {% endif %}
+    </div>
+    <div class="actions audit-controls">
+      {% if view == "audit" %}<input id="audit-search" type="search" placeholder="Buscar tabela, produto ou responsável" aria-label="Buscar tabela, produto ou responsável">{% endif %}
+      <button id="audit-toggle" type="button" aria-controls="audit-events" hidden>Expandir todos</button>
+    </div>
+  </header>
+  <ol id="audit-events" class="audit-events" aria-label="Tabelas com alterações"></ol>
+  <p id="audit-empty" class="muted" hidden></p>
+</section>

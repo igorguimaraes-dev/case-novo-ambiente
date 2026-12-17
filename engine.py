@@ -36,6 +36,16 @@ def cents(value):
     return int(Decimal(value.replace(".", "").replace(",", ".")) * 100)
 
 
+def manual_price_cents(value):
+    if not isinstance(value, str):
+        raise ValueError("Informe um preço em reais, como 1.250,00.")
+    value = value.strip().removeprefix("R$").strip()
+    pattern = r"(?:[0-9]{1,12}|[0-9]{1,3}(?:\.[0-9]{3}){1,3})(?:,[0-9]{1,2})?"
+    if not re.fullmatch(pattern, value):
+        raise ValueError("Informe um preço em reais, como 1.250,00.")
+    return int(Decimal(value.replace(".", "").replace(",", ".")) * 100)
+
+
 def item(code, product, config, option, raw, page, source, **extra):
     return dict(code=code, product=product, config=config, option=option,
                 raw=raw, page=page, source=source, printed=cents(raw), **extra)
@@ -256,12 +266,17 @@ def extract(raw):
                 conditions=cover.split("Grades de tecido")[0].split("Condições gerais")[-1].strip())
 
 
+def confirmed_manual_price(review):
+    return review.get("manual_price") if review.get("decision") == "Conferido" else None
+
+
 def priced(batch, when=None, reviews=None):
     day = (when or date.fromisoformat(batch["start"])).isoformat()
     reviews = reviews or {}
     baselines = {i["code"]: i["printed"] for i in batch["items"] if i["option"] == "Grade 1"}
     result = []
     for row in batch["items"]:
+        review = reviews.get(row["id"], {})
         value = row.get("corrected", row["printed"])
         commercial = "Extraído"
         alert = ""
@@ -280,27 +295,67 @@ def priced(batch, when=None, reviews=None):
             alert = "Preço abaixo da Grade 1"
         if row.get("confidence", 1) < .90:
             alert = "Leitura de OCR com baixa confiança"
+        source_price = value
+        editable = ((row["printed"] is None and row.get("corrected") is None)
+                    or bool(alert) or review.get("decision") == "Pendente"
+                    or review.get("manual_price") is not None)
+        manual_price = confirmed_manual_price(review)
+        if editable and manual_price is not None:
+            value, commercial = manual_price, "Preço manual"
         if day < batch["start"]:
             value, commercial = None, "Ainda sem vigência"
         elif row.get("end") and day > row["end"]:
             value, commercial = None, "Fora de linha"
-        review = reviews.get(row["id"], {})
         pending = review.get("decision") == "Pendente" or (bool(alert) and not review)
         result.append(dict(row, price=value, commercial=commercial, alert=alert, pending=pending,
-                           review=review, variation=" · ".join(filter(None, [row["config"], row["option"]]))))
+                           review=review, editable_price=editable, source_price=source_price,
+                           variation=" · ".join(filter(None, [row["config"], row["option"]]))))
     return result
 
 
-def workbook(batch, when=None, reviews=None):
+def revision_changes(batch, revisions):
+    """Compare consecutive review records at the start of the table's validity."""
+    items = {item["id"]: item for item in priced(batch)}
+    previous = {}
+    changes = []
+    for review in revisions:
+        item = items.get(review["item"])
+        if item is None:
+            continue
+        manual = confirmed_manual_price(review)
+        snapshot = {
+            "Preço aplicável": item["price"] if manual is None else manual,
+            "Preço proposto": review["manual_price"] if review["decision"] == "Pendente" else None,
+            "Decisão": review["decision"],
+            "Responsável": review["author"],
+            "Observação": review["note"],
+        }
+        before = previous.get(item["id"], {
+            "Preço aplicável": item["price"], "Preço proposto": None,
+            "Decisão": "Pendente" if item["pending"] else "A conferir",
+            "Responsável": None, "Observação": None,
+        })
+        fields = [dict(field=field, before=before[field], after=value, money=field.startswith("Preço"))
+                  for field, value in snapshot.items() if value != before[field]]
+        if fields:
+            changes.append(dict(code=item["code"], product=item["product"], variation=item["variation"],
+                                author=review["author"], at=review["at"], fields=fields))
+        previous[item["id"]] = snapshot
+    return list(reversed(changes))
+
+
+def workbook(batch, when=None, reviews=None, changes=()):
     book = Workbook()
     prices = book.active
     prices.title = "Preços"
     review = book.create_sheet("Revisão")
     control = book.create_sheet("Controle")
+    audit = book.create_sheet("Alterações")
     prices.append(["Produto", "Variação", "Preço (R$)", "Código", "Situação comercial", "Revisão",
                    "Página", "Vigência inicial", "Fim para pedidos", "Preço regular", "Fim da promoção"])
     review.append(["Código", "Variação", "Motivo", "Preço impresso", "Página", "Evidência",
-                   "Página da regra", "Regra", "Decisão", "Observação", "Responsável", "Registro"])
+                   "Página da regra", "Regra", "Decisão", "Observação", "Responsável", "Registro",
+                   "Preço informado (R$)"])
     day = when or date.fromisoformat(batch["start"])
     rows = priced(batch, day, reviews)
     for i in rows:
@@ -316,9 +371,23 @@ def workbook(batch, when=None, reviews=None):
         for col in (8, 9, 11):
             prices.cell(prices.max_row, col).number_format = "dd/mm/yyyy"
         r = i["review"]
+        manual = r.get("manual_price")
         review.append([i["code"], i["variation"], i["alert"], i["raw"], i["page"], i["source"],
                        i.get("rule_page"), i.get("rule_source"), r.get("decision"), r.get("note"),
-                       r.get("author"), r.get("at")])
+                       r.get("author"), r.get("at"), None if manual is None else manual / 100])
+        review.cell(review.max_row, 13).number_format = '"R$" #,##0.00'
+    audit.append(["Data e hora (UTC)", "Alterado por", "Código", "Produto", "Variação", "Campo", "Antes", "Depois"])
+    for event in changes:
+        for field in event["fields"]:
+            before, after = field["before"], field["after"]
+            if field["money"]:
+                before = None if before is None else before / 100
+                after = None if after is None else after / 100
+            audit.append([event["at"], event["author"], event["code"], event["product"],
+                          event["variation"], field["field"], before, after])
+            if field["money"]:
+                for column in (7, 8):
+                    audit.cell(audit.max_row, column).number_format = '"R$" #,##0.00'
     control.append(["Campo", "Valor"])
     for key, val in [
         ("Fornecedor", batch["supplier"]), ("Tabela", batch["table"]), ("Arquivo", batch.get("filename", SAMPLE.name)),
@@ -334,8 +403,8 @@ def workbook(batch, when=None, reviews=None):
     for issue in batch["issues"]:
         control.append(["Falha", issue])
     for sheet, widths in [(prices, [26, 44, 17, 13, 22, 17, 10, 17, 17, 17, 17]),
-                          (review, [13, 39, 31, 17, 10, 64, 17, 64, 18, 44, 19, 26]),
-                          (control, [26, 86])]:
+                          (review, [13, 39, 31, 17, 10, 64, 17, 64, 18, 44, 19, 26, 23]),
+                          (control, [26, 86]), (audit, [28, 22, 13, 26, 40, 22, 48, 48])]:
         sheet.freeze_panes = "A2"
         sheet.auto_filter.ref = sheet.dimensions
         for index, width in enumerate(widths, 1):
@@ -347,7 +416,7 @@ def workbook(batch, when=None, reviews=None):
                 if cell.row == 1:
                     cell.fill = PatternFill("solid", fgColor="142746")
                     cell.font = Font(color="FFFFFF", bold=True)
-                elif sheet == control:
+                elif sheet in (control, audit):
                     cell.alignment = Alignment(wrap_text=True, vertical="top")
                     if cell.column == 2 and isinstance(cell.value, str) and "\n" in cell.value:
                         sheet.row_dimensions[cell.row].height = 135

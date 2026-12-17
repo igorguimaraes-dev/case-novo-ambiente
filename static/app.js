@@ -1,13 +1,17 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const money = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const reais = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const pageSize = 10;
 let lot = null;
 let selected = null;
 let filter = "all";
 let page = 0;
-let route = 0;
 let refreshSequence = 0;
+let records = [];
+let auditLots = [];
+let uploadFile = null;
+let importing = false;
+let selectedForDeletion = null;
 
 async function request(url, options) {
   const response = await fetch(url, options);
@@ -30,72 +34,210 @@ function notify(message, success = false) {
 }
 
 const displayDate = (value) => value ? value.split("-").reverse().join("/") : "";
-const displayMoney = (value) => value == null ? "—" : money.format(value / 100);
+const displayReais = (value) => value == null ? "—" : reais.format(value / 100);
+
+function formatPriceField(field) {
+  const value = field.value.trim().replace(/^R\$\s*/, "");
+  if (!/^(?:[0-9]{1,12}|[0-9]{1,3}(?:\.[0-9]{3}){1,3})(?:,[0-9]{1,2})?$/.test(value)) return;
+  field.value = reais.format(Number(value.replaceAll(".", "").replace(",", ".")));
+}
 const endpoint = () => "/api/lotes/" + lot.sha256;
 const dateQuery = () => $("date").value ? "?data=" + encodeURIComponent($("date").value) : "";
 const normalized = (value) => value.toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "");
+const searchTerms = (value) => normalized(value).trim().split(/\s+/).filter(Boolean);
+const matches = (terms, value) => {
+  const haystack = normalized(value);
+  return terms.every((term) => haystack.includes(term));
+};
+const importDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
+const auditDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
+const reviewUrl = (id) => "/lotes/" + encodeURIComponent(id) + "/revisao";
+const URL_FILTERS = { pending: "pendentes", empty: "sem-preco", audit: "alteracoes" };
+const AUDIT_GROUPS = ".audit-batch, .audit-group";
 
-async function history() {
-  const version = ++route;
-  lot = null;
-  $("landing").hidden = false;
-  $("workspace").hidden = true;
-  $("crumb").hidden = true;
-  notify("");
-  const records = await request("/api/lotes");
-  if (version !== route) return;
-  $("records").replaceChildren(...records.map((record) => {
-    const button = node("button", "", "record");
-    button.append(node("strong", record.supplier + " · Tabela " + record.table),
-      node("span", record.filename, "muted"));
-    button.onclick = () => openLot(record.id).catch(showError);
-    return button;
-  }));
+const LOT_STATUS = {
+  incomplete: { label: "Incompleto", tone: "warning", action: "Ver falhas de leitura", query: "" },
+  pending: { label: "Com pendências", tone: "danger", action: "Continuar revisão →", query: "?retomar=1" },
+  missing: { label: "Preços a preencher", tone: "warning", action: "Preencher preços →", query: "?filtro=sem-preco" },
+  complete: { label: "Concluído", tone: "success", action: "Concluído", query: "" },
+};
+
+function renderHistory() {
+  const search = searchTerms($("history-search").value);
+  const state = $("history-filter").value;
+  const visible = records.filter((entry) =>
+    matches(search, entry.supplier + " tabela " + entry.table + " " + entry.filename)
+    && (state === "all" || entry.status === state));
+  $("history-count").textContent = visible.length === 1 ? "1 lote" : visible.length + " lotes";
+  const rows = visible.map((entry) => {
+    const row = node("tr");
+    const supplier = node("td");
+    supplier.append(node("strong", entry.supplier), node("small", entry.filename, "history-file"),
+      node("small", "Tabela " + entry.table + " · " + displayDate(entry.start), "history-mobile-meta"));
+    const { label, tone } = LOT_STATUS[entry.status];
+    const status = node("td");
+    status.append(node("span", label, "status-badge " + tone));
+    const open = node("a", "Abrir →", "button open-record");
+    open.href = reviewUrl(entry.id);
+    open.setAttribute("aria-label", "Abrir tabela " + entry.table + " de " + entry.supplier);
+    const action = node("td");
+    const remove = node("button", "Excluir", "delete-record");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "Excluir tabela " + entry.table + " de " + entry.supplier);
+    remove.onclick = () => {
+      selectedForDeletion = entry;
+      $("delete-lot-name").textContent = entry.supplier + " · Tabela " + entry.table;
+      $("delete-error").hidden = true;
+      $("delete-lot").showModal();
+    };
+    const buttons = node("div", "", "record-actions");
+    buttons.append(open, remove);
+    action.append(buttons);
+    row.append(supplier, node("td", "Nº " + entry.table), node("td", displayDate(entry.start)),
+      node("td", importDate.format(new Date(entry.created))), status, action);
+    return row;
+  });
+  if (!rows.length) {
+    const row = node("tr");
+    const message = records.length ? "Nenhum lote corresponde à busca." : "Nenhuma importação ainda. Importe um PDF para começar.";
+    const cell = node("td", message, "empty-history");
+    cell.colSpan = 6;
+    row.append(cell);
+    rows.push(row);
+  }
+  $("records").replaceChildren(...rows);
 }
 
-async function openLot(id) {
-  const version = ++route;
-  const data = await request("/api/lotes/" + id);
-  if (version !== route) return;
+function initDelete() {
+  const dialog = $("delete-lot");
+  const confirm = $("confirm-delete");
+  const cancel = $("cancel-delete");
+  const errorMessage = $("delete-error");
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = (event) => { if (confirm.disabled) event.preventDefault(); };
+  dialog.onclose = () => { selectedForDeletion = null; };
+  confirm.onclick = async () => {
+    if (!selectedForDeletion) return;
+    const id = selectedForDeletion.id;
+    confirm.disabled = cancel.disabled = true;
+    confirm.textContent = "Excluindo…";
+    errorMessage.hidden = true;
+    try {
+      await request("/api/lotes/" + encodeURIComponent(id), { method: "DELETE" });
+      dialog.close();
+      records = records.filter((entry) => entry.id !== id);
+      renderHistory();
+      $("history-title").focus();
+      notify("Lote excluído.", true);
+    } catch (error) {
+      errorMessage.textContent = error.message;
+      errorMessage.hidden = false;
+    } finally {
+      confirm.disabled = cancel.disabled = false;
+      confirm.textContent = "Excluir lote";
+    }
+  };
+}
+
+async function loadImports() {
+  records = await request("/api/lotes");
+  const latest = records[0];
+  if ($("latest-lot")) {
+    $("latest-lot").hidden = !latest;
+    if (latest) {
+      const status = LOT_STATUS[latest.status];
+      $("latest-lot").dataset.status = latest.status;
+      $("latest-title").textContent = latest.supplier + " · Tabela " + latest.table;
+      $("latest-meta").textContent = "Vigência " + displayDate(latest.start) + " · " + status.label;
+      $("latest-total").textContent = latest.total;
+      $("latest-pending").textContent = latest.pending;
+      $("latest-missing").textContent = latest.missing_prices;
+      const action = $("resume-lot");
+      action.textContent = status.action;
+      action.href = reviewUrl(latest.id) + status.query;
+      action.title = latest.status === "complete" ? "Abrir lote concluído" : status.label;
+    }
+  }
+  if ($("records")) renderHistory();
+}
+
+function saveReviewUrl(push = false) {
+  const query = new URLSearchParams();
+  if (filter !== "all") query.set("filtro", URL_FILTERS[filter]);
+  if ($("date").value !== lot.start) query.set("data", $("date").value);
+  if (selected !== null) query.set("item", selected);
+  const path = location.pathname + (query.size ? "?" + query.toString() : "");
+  if (path !== location.pathname + location.search) {
+    if (push) window.history.pushState(null, "", path);
+    else window.history.replaceState(null, "", path);
+  }
+}
+
+async function loadReview() {
+  const sequence = ++refreshSequence;
+  const id = document.body.dataset.lotId;
+  const query = new URLSearchParams(location.search);
+  $("date").value = query.get("data") || "";
+  const data = await request("/api/lotes/" + id + dateQuery());
+  if (sequence !== refreshSequence) return;
   lot = data;
-  filter = "all";
+  const firstPending = query.has("retomar") && lot.items.find((row) => row.pending);
+  filter = firstPending ? "pending"
+    : Object.keys(URL_FILTERS).find((key) => URL_FILTERS[key] === query.get("filtro")) || "all";
   page = 0;
   $("search").value = "";
-  $("date").value = lot.start;
-  selected = null;
-  $("landing").hidden = true;
-  $("workspace").hidden = false;
-  $("crumb").hidden = false;
-  $("crumb").textContent = "/ Tabela nº " + lot.table;
+  $("date").value ||= lot.start;
+  const linkedItem = lot.items.find((row) => String(row.id) === query.get("item"));
+  selected = firstPending ? firstPending.id : linkedItem?.id ?? null;
+  $("workspace").setAttribute("aria-busy", "false");
+  $("review-toolbar").hidden = $("split").hidden = $("export").hidden = false;
   $("supplier").textContent = lot.supplier;
   $("metadata").textContent = lot.filename + " · " + lot.pages.length + " páginas · Vigência " + displayDate(lot.start);
-  notify(lot.issues.length ? "Lote incompleto. " + lot.issues.join(" · ") : "");
-  render();
+  if (lot.issues.length) notify("Lote incompleto. " + lot.issues.join(" · "));
+  else if (query.has("importado")) {
+    notify("PDF processado. " + lot.items.length + " variações em " + lot.pages.length + " páginas.", true);
+  } else notify("");
+  saveReviewUrl();
+  render(true);
 }
 
-async function refresh() {
-  const current = route;
+async function refresh(forceInspector = false) {
   const sequence = ++refreshSequence;
   const updated = await request(endpoint() + dateQuery());
-  if (current !== route || sequence !== refreshSequence) return false;
+  if (sequence !== refreshSequence) return false;
   lot = updated;
-  render();
+  render(false, forceInspector);
   return true;
 }
 
-function render() {
-  const search = normalized($("search").value.trim());
-  const filtered = lot.items.filter((row) =>
-    (filter === "all" || (filter === "pending" && row.pending) || (filter === "empty" && row.price == null))
-    && normalized(row.code + " " + row.product + " " + row.variation).includes(search));
+function render(revealSelection = false, forceInspector = false) {
+  const search = searchTerms($("search").value);
+  const showAudit = filter === "audit";
+  const auditAlreadyOpen = !$("audit-view").hidden;
   const counts = { all: lot.items.length, pending: lot.items.filter((i) => i.pending).length,
-    empty: lot.items.filter((i) => i.price == null).length };
+    empty: lot.items.filter((i) => i.price == null).length, audit: lot.changes.length };
   for (const button of document.querySelectorAll("[data-filter]")) {
     button.setAttribute("aria-pressed", String(button.dataset.filter === filter));
     button.querySelector("span").textContent = counts[button.dataset.filter];
   }
   $("export").href = endpoint() + "/excel" + dateQuery();
   $("export").textContent = lot.issues.length || counts.pending ? "Exportar prévia Excel" : "Exportar Excel";
+  $("audit-view").hidden = !showAudit;
+  $("split").hidden = showAudit;
+  const searchLabel = showAudit ? "Buscar item ou responsável" : "Buscar código ou produto";
+  $("search").placeholder = searchLabel;
+  $("search").setAttribute("aria-label", searchLabel);
+  if (showAudit) {
+    renderAudit([lot], search, auditAlreadyOpen);
+    return;
+  }
+  const filtered = lot.items.filter((row) =>
+    (filter === "all" || (filter === "pending" && row.pending) || (filter === "empty" && row.price == null))
+    && matches(search, row.code + " " + row.product + " " + row.variation));
+  if (revealSelection) {
+    const index = filtered.findIndex((row) => row.id === selected);
+    if (index >= 0) page = Math.floor(index / pageSize);
+  }
   page = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
   const start = page * pageSize;
   const body = $("rows");
@@ -106,14 +248,16 @@ function render() {
     tr.setAttribute("aria-label", "Revisar " + row.product + " " + row.variation);
     tr.classList.toggle("selected", row.id === selected);
     tr.append(node("td", row.code), node("td", row.product), node("td", row.variation),
-      node("td", displayMoney(row.price), "money"));
+      node("td", displayReais(row.price), "money"));
     const state = node("td", "", "state");
     const checked = row.review.decision === "Conferido";
     state.append(node("span", "", "dot" + (row.pending ? " pending" : checked ? " checked" : "")),
-      document.createTextNode(row.pending ? "Revisar" : checked ? "Conferido" : row.commercial));
+      document.createTextNode(row.pending ? "Revisar"
+        : checked && row.commercial !== "Preço manual" ? "Conferido" : row.commercial));
     tr.append(state);
     const activate = (keyboard = false) => {
       selected = row.id;
+      saveReviewUrl(true);
       render();
       if (keyboard) $("inspector").querySelector("button").focus();
     };
@@ -136,17 +280,124 @@ function render() {
   $("range").textContent = filtered.length ? (start + 1) + "–" + Math.min(filtered.length, start + pageSize) + " de " + filtered.length : "0 variações";
   $("previous").disabled = page === 0;
   $("next").disabled = start + pageSize >= filtered.length;
-  renderInspector(lot.items.find((item) => item.id === selected));
+  renderInspector(lot.items.find((item) => item.id === selected), forceInspector);
 }
 
-function evidence(row, page, text) {
-  const block = node("div");
+function updateAuditToggle() {
+  const groups = [...$("audit-events").querySelectorAll(AUDIT_GROUPS)];
+  const toggle = $("audit-toggle");
+  toggle.hidden = groups.length === 0;
+  toggle.textContent = groups.every((group) => group.open) ? "Recolher todos" : "Expandir todos";
+}
+
+function renderAudit(batches, search, preserveOpen) {
+  const list = $("audit-events");
+  const expanded = new Set(preserveOpen
+    ? [...list.querySelectorAll("details[open]")].map((group) => group.dataset.key) : []);
+  const groups = [];
+  for (const batch of batches) {
+    const metadata = [batch.supplier, "tabela", batch.table, batch.filename].join(" ");
+    const events = batch.changes.filter((event) => matches(search,
+      [metadata, event.code, event.product, event.variation, event.author].join(" ")));
+    if (events.length) groups.push(auditBatch(batch, events, expanded));
+  }
+  list.replaceChildren(...groups);
+  updateAuditToggle();
+  $("audit-empty").hidden = groups.length > 0;
+  $("audit-empty").textContent = batches.some((batch) => batch.changes.length)
+    ? "Nenhuma alteração corresponde à busca." : "Nenhuma alteração registrada.";
+}
+
+function auditDetails(kind, key, expanded) {
+  const group = node("details", "", kind);
+  group.dataset.key = JSON.stringify(key);
+  group.open = expanded.has(group.dataset.key);
+  group.ontoggle = updateAuditToggle;
+  return group;
+}
+
+function auditBatch(batch, events, expanded) {
+  const grouped = new Map();
+  for (const event of events) {
+    if (!grouped.has(event.product)) grouped.set(event.product, []);
+    grouped.get(event.product).push(event);
+  }
+  const batchGroup = auditDetails("audit-batch", [batch.sha256], expanded);
+  const header = node("summary", "", "audit-group-summary audit-batch-summary");
+  const identity = node("div", "", "audit-batch-identity");
+  identity.append(node("strong", "Tabela nº " + batch.table + " · " + batch.supplier));
+  identity.append(node("small", "Vigência " + displayDate(batch.start) + " · " + batch.filename, "muted"));
+  const count = (total, singular, plural) => total + " " + (total === 1 ? singular : plural);
+  header.append(identity, node("span", count(grouped.size, "produto", "produtos")
+    + " · " + count(events.length, "registro", "registros"), "audit-count"));
+  const contents = node("div", "", "audit-batch-content");
+  const imported = node("span", "Importado em " + importDate.format(new Date(batch.imported_at)), "muted");
+  const meta = node("div", "", "audit-batch-meta");
+  meta.append(imported);
+  if (document.body.dataset.view === "audit") {
+    const link = node("a", "Abrir lote →");
+    link.href = reviewUrl(batch.sha256) + "?filtro=alteracoes";
+    meta.append(link);
+  }
+  contents.append(meta);
+  const products = node("ol", "", "audit-products");
+  products.append(...[...grouped].map(([product, revisions]) => {
+    const item = node("li");
+    const group = auditDetails("audit-group", [batch.sha256, product], expanded);
+    const summary = node("summary", "", "audit-group-summary");
+    summary.append(node("strong", product),
+      node("span", count(revisions.length, "registro", "registros"), "audit-count"));
+    const cards = node("ol", "", "audit-revisions");
+    cards.append(...revisions.map(auditCard));
+    group.append(summary, cards);
+    item.append(group);
+    return item;
+  }));
+  contents.append(products);
+  batchGroup.append(header, contents);
+  const entry = node("li");
+  entry.append(batchGroup);
+  return entry;
+}
+
+function auditCard(event) {
+  const card = node("li", "", "audit-card");
+  const header = node("header", "", "audit-card-header");
+  const attribution = node("div", "", "audit-attribution");
+  const timestamp = node("time", auditDate.format(new Date(event.at)), "muted");
+  timestamp.dateTime = event.at;
+  attribution.append(node("strong", event.author), timestamp);
+  header.append(node("strong", event.code + " · " + event.variation), attribution);
+
+  const table = node("table", "", "audit-table");
+  const headings = node("tr");
+  for (const label of ["Campo", "Antes", "Depois"]) {
+    const heading = node("th", label);
+    heading.scope = "col";
+    headings.append(heading);
+  }
+  const head = node("thead");
+  head.append(headings);
+  const body = node("tbody");
+  for (const field of event.fields) {
+    const row = node("tr");
+    const format = (value) => field.money ? displayReais(value) : value || "—";
+    row.append(node("td", field.field), node("td", format(field.before)), node("td", format(field.after)));
+    body.append(row);
+  }
+  table.append(head, body);
+  card.append(header, table);
+  return card;
+}
+
+function evidence(label, page, text) {
+  const block = node("div", "", "evidence");
   const line = node("div", "", "source-line");
   const link = node("a", "Abrir PDF ↗");
   link.href = endpoint() + "/pdf#page=" + page;
   link.target = "_blank";
   link.rel = "noopener";
-  line.append(node("strong", "Página " + page + " de " + lot.pages.length), link);
+  line.append(node("strong", label + " · Página " + page), link);
   const details = node("details");
   const image = node("img", "", "pdf-preview");
   image.alt = "Imagem da página " + page + " do PDF importado";
@@ -158,7 +409,7 @@ function evidence(row, page, text) {
   return block;
 }
 
-function renderInspector(row) {
+function renderInspector(row, force = false) {
   const panel = $("inspector");
   panel.hidden = !row;
   $("split").classList.toggle("with-inspector", Boolean(row));
@@ -167,22 +418,64 @@ function renderInspector(row) {
     return;
   }
   // Preserve text in progress when the user searches or paginates the table.
-  if (panel.dataset.item === String(row.id) && panel.querySelector("form")?.contains(document.activeElement)) return;
+  if (!force && panel.dataset.item === String(row.id)
+      && (panel.querySelector("form")?.contains(document.activeElement) || document.activeElement.id === "manual-price")) return;
   panel.dataset.item = row.id;
   const title = node("div", "", "dialog-title");
   const close = node("button", "×");
   close.type = "button";
   close.setAttribute("aria-label", "Fechar revisão");
-  close.onclick = () => { selected = null; render(); $("search").focus(); };
+  close.onclick = () => { selected = null; saveReviewUrl(true); render(); $("search").focus(); };
   title.append(node("h2", "Revisão do item"), close);
   panel.replaceChildren(title, node("p", row.product, "item-heading"),
-    node("p", row.code + " / " + row.variation, "muted"),
-    node("p", row.commercial + " · " + displayMoney(row.price) + " · " + displayDate($("date").value)));
+    node("p", row.code + " / " + row.variation, "muted"));
+  const comparison = node("dl", "", "price-comparison");
+  const prices = [];
+  let manualField = null;
+  if (row.corrected != null) prices.push(["Na tabela", row.printed], ["Na errata", row.corrected]);
+  if (row.editable_price) {
+    const entry = node("div", "", "price-editor");
+    const label = node("label", "Preço aplicável (R$)");
+    label.htmlFor = "manual-price";
+    const value = node("dd");
+    manualField = node("input");
+    manualField.id = "manual-price";
+    manualField.type = "text";
+    manualField.inputMode = "decimal";
+    manualField.autocomplete = "off";
+    manualField.maxLength = 24;
+    manualField.placeholder = "R$ 0,00";
+    const editableValue = row.review.manual_price ?? row.source_price;
+    manualField.value = editableValue == null ? "" : displayReais(editableValue);
+    manualField.onblur = () => formatPriceField(manualField);
+    manualField.setAttribute("form", "review-form");
+    manualField.setAttribute("aria-describedby", "manual-price-help");
+    const clearHelp = row.source_price == null
+      ? "Para retirar o preço, deixe o campo vazio."
+      : "Para voltar ao preço extraído, deixe o campo vazio.";
+    const help = node("small", "A alteração entra no Excel ao marcar como conferido. " + clearHelp);
+    help.id = "manual-price-help";
+    const rawValue = row.printed != null ? displayReais(row.printed)
+      : row.raw === "sob consulta" ? "Sob consulta" : "Traço na fonte";
+    value.append(manualField, help);
+    const term = node("dt");
+    term.append(label);
+    entry.append(term, value);
+    comparison.append(entry);
+    panel.append(node("p", "No PDF: " + rawValue, "muted"));
+  } else if (row.corrected == null || row.price !== row.corrected) prices.push(["Preço aplicável", row.price]);
+  for (const [label, value] of prices) {
+    const entry = node("div");
+    entry.append(node("dt", label), node("dd", displayReais(value)));
+    comparison.append(entry);
+  }
+  panel.append(comparison, node("p", row.commercial + " · " + displayDate($("date").value), "muted"));
   if (row.alert) panel.append(node("p", row.alert + ". Verifique a fonte ou confirme com o fornecedor.", "alert"));
-  panel.append(evidence(row, row.page, row.source));
-  if (row.rule_source) panel.append(evidence(row, row.rule_page, row.rule_source));
+  panel.append(evidence("Tabela original", row.page, row.source));
+  if (row.rule_source) panel.append(evidence("Regra comercial", row.rule_page, row.rule_source));
 
   const form = node("form");
+  form.id = "review-form";
   const responsible = node("label", "Responsável");
   const name = node("input");
   name.required = true;
@@ -206,16 +499,22 @@ function renderInspector(row) {
   form.onsubmit = async (event) => {
     event.preventDefault();
     confirm.disabled = pending.disabled = true;
+    const details = { decision: event.submitter?.value || "Conferido", note: note.value, author: name.value };
+    if (manualField) {
+      details.manual_price = manualField.value.trim() || null;
+      manualField.disabled = true;
+    }
     try {
       await request(endpoint() + "/revisao/" + row.id, { method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision: event.submitter?.value || "Conferido", note: note.value, author: name.value }) });
+        body: JSON.stringify(details) });
       localStorage.setItem("reviewer", name.value);
-      if (await refresh()) notify("Decisão de conferência registrada.", true);
+      if (await refresh(true)) notify("Decisão de conferência registrada.", true);
     } catch (error) {
       showError(error);
     } finally {
       confirm.disabled = pending.disabled = false;
+      if (manualField) manualField.disabled = false;
     }
   };
   if (row.review.decision) {
@@ -226,49 +525,128 @@ function renderInspector(row) {
 
 function showError(error) { notify(error.message); }
 
-async function importPdf(data, control, dialog = false) {
+async function importPdf(data, control) {
+  if (importing) return;
+  importing = true;
   control.disabled = true;
+  if ($("pdf-file")) $("pdf-file").disabled = true;
   const label = control.textContent;
   control.textContent = "Processando PDF…";
-  $("upload-error").hidden = true;
+  if ($("upload-error")) $("upload-error").hidden = true;
   try {
     const result = await request("/api/lotes", { method: "POST", body: data });
-    if (dialog) { $("upload").close(); $("upload-form").reset(); }
-    await openLot(result.id);
+    location.assign(reviewUrl(result.id) + "?importado=1");
   } catch (error) {
-    if (dialog && $("upload").open) {
+    if ($("upload-error")) {
       $("upload-error").textContent = error.message;
       $("upload-error").hidden = false;
     } else showError(error);
-  } finally {
     control.textContent = label;
     control.disabled = false;
+    if ($("pdf-file")) $("pdf-file").disabled = false;
+    importing = false;
   }
 }
 
-$("open-upload").onclick = $("landing-upload").onclick = () => {
+function setUploadFile(file) {
+  uploadFile = file;
+  $("file-label").textContent = file ? file.name : "Arraste o PDF ou clique para selecionar";
   $("upload-error").hidden = true;
-  $("upload").showModal();
-};
-$("close-upload").onclick = () => $("upload").close();
-$("upload-form").onsubmit = (event) => {
-  event.preventDefault();
-  importPdf(new FormData(event.currentTarget), $("upload-submit"), true);
-};
-$("example").onclick = () => {
-  const data = new FormData();
-  data.set("example", "1");
-  importPdf(data, $("example"));
-};
-$("history").onclick = () => history().catch(showError);
-$("search").oninput = () => { page = 0; render(); };
-$("date").onchange = () => {
-  if (!$("date").value) $("date").value = lot.start;
-  refresh().catch(showError);
-};
-$("previous").onclick = () => { page -= 1; render(); };
-$("next").onclick = () => { page += 1; render(); };
-document.querySelectorAll("[data-filter]").forEach((button) => {
-  button.onclick = () => { filter = button.dataset.filter; page = 0; render(); };
+}
+
+function initUpload() {
+  $("pdf-file").onchange = (event) => setUploadFile(event.target.files[0] || null);
+  const dropZone = $("drop-zone");
+  dropZone.ondragover = (event) => {
+    event.preventDefault();
+    if (!importing) dropZone.classList.add("dragging");
+  };
+  dropZone.ondragleave = () => dropZone.classList.remove("dragging");
+  dropZone.ondrop = (event) => {
+    event.preventDefault();
+    dropZone.classList.remove("dragging");
+    if (!importing) setUploadFile(event.dataTransfer.files[0] || null);
+  };
+  $("upload-form").onsubmit = (event) => {
+    event.preventDefault();
+    if (!uploadFile || !/\.pdf$/i.test(uploadFile.name) || uploadFile.size > 20 * 1024 * 1024) {
+      $("upload-error").textContent = "Selecione um arquivo PDF de até 20 MB.";
+      $("upload-error").hidden = false;
+      return;
+    }
+    const data = new FormData();
+    data.set("pdf", uploadFile);
+    importPdf(data, $("upload-submit"));
+  };
+}
+
+function initAuditToggle() {
+  $("audit-toggle").onclick = () => {
+    const groups = [...$("audit-events").querySelectorAll(AUDIT_GROUPS)];
+    const expand = groups.some((group) => !group.open);
+    for (const group of groups) group.open = expand;
+    updateAuditToggle();
+  };
+}
+
+async function loadGlobalAudit() {
+  auditLots = await request("/api/alteracoes");
+  renderAudit(auditLots, searchTerms($("audit-search").value), false);
+}
+
+function initReview() {
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && filter === "audit") renderAudit([lot], searchTerms($("search").value), false);
+  });
+  $("search").oninput = () => { page = 0; render(); };
+  $("date").onchange = () => {
+    if (!$("date").value) $("date").value = lot.start;
+    saveReviewUrl(true);
+    refresh().catch(showError);
+  };
+  $("previous").onclick = () => { page -= 1; render(); };
+  $("next").onclick = () => { page += 1; render(); };
+  document.querySelectorAll("[data-filter]").forEach((button) => {
+    button.onclick = () => { filter = button.dataset.filter; page = 0; saveReviewUrl(true); render(); };
+  });
+  window.addEventListener("popstate", () => loadReview().catch(showError));
+  loadReview().catch(showError);
+}
+
+if ($("example")) {
+  $("example").onclick = () => {
+    const data = new FormData();
+    data.set("example", "1");
+    importPdf(data, $("example"));
+  };
+}
+if ($("records") || $("latest-lot")) {
+  if ($("records")) {
+    $("history-search").oninput = renderHistory;
+    $("history-filter").onchange = renderHistory;
+    initDelete();
+  }
+  window.addEventListener("pageshow", (event) => { if (event.persisted) loadImports().catch(showError); });
+  loadImports().catch(showError);
+}
+if ($("upload-form")) initUpload();
+if ($("audit-toggle")) initAuditToggle();
+if ($("audit-search")) {
+  $("audit-search").oninput = () => renderAudit(auditLots, searchTerms($("audit-search").value), true);
+  window.addEventListener("pageshow", (event) => { if (event.persisted) loadGlobalAudit().catch(showError); });
+  loadGlobalAudit().catch(showError);
+}
+if ($("workspace")) initReview();
+window.addEventListener("pageshow", (event) => {
+  // Returning from the newly imported lot can restore a frozen page with disabled controls.
+  if (!event.persisted || !importing) return;
+  importing = false;
+  if ($("example")) {
+    $("example").disabled = false;
+    $("example").textContent = "Usar PDF do case";
+  }
+  if ($("upload-submit")) {
+    $("upload-submit").disabled = $("pdf-file").disabled = false;
+    $("upload-submit").textContent = "Processar PDF";
+  }
 });
-history().catch(showError);

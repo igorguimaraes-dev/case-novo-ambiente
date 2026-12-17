@@ -40,12 +40,14 @@ Abra <http://127.0.0.1:8000> e selecione **Nova importação** para enviar o PDF
 
 ## Roteiro de demonstração
 
-1. Use **Para revisar** e abra a Grade 2 do Sofá Jatobá. Consulte a página 2 do PDF e registre a pendência, com responsável e observação.
+As telas têm endereços próprios. `/` abre a central, `/importacoes` abre o histórico e `/importacoes/nova` abre o envio de PDF. Cada lote fica em `/lotes/<id>/revisao`. O endereço da revisão preserva o item selecionado, o filtro e a data quando definidos. O link funciona em outro navegador que acesse a mesma instância e tenha o lote salvo.
+
+1. Na central de importações, clique em **Continuar revisão** para abrir o último lote. A primeira pendência, quando houver, aparece no painel lateral. Consulte a página 2 do PDF do case e registre a decisão sobre a Grade 2 do Sofá Jatobá.
 2. Pesquise **CAM-01** e abra **Couro**. Compare o preço impresso com a errata da página 4.
 3. Pesquise **ALE-65** e altere a data do pedido de 31/01/2027 para 01/02/2027 para ver o fim da promoção.
 4. Exporte a prévia em Excel. Volte a **Importações** para reabrir o lote e consultar as decisões registradas.
 
-O aplicativo guarda as revisões em SQLite. Reimportar o mesmo conteúdo reutiliza o lote identificado pelo hash.
+O aplicativo guarda as revisões em SQLite. Se a variação estiver sem preço, tiver um alerta ou estiver pendente, edite **Preço aplicável (R$)**, indique o responsável e explique a origem na observação. A opção **Marcar conferido** aplica o preço ao lote e à planilha. **Registrar pendência** guarda o valor informado na revisão para conferência. Se limpar o campo e salvar, o preço volta ao valor extraído ou fica em branco quando o PDF veio sem preço. A evidência original permanece na aba **Revisão**. Reimportar o mesmo conteúdo reutiliza o lote identificado pelo hash.
 
 ## Gerar a planilha pela linha de comando
 
@@ -55,6 +57,8 @@ O aplicativo guarda as revisões em SQLite. Reimportar o mesmo conteúdo reutili
 ```
 
 A aba **Preços** contém produto, variação, preço aplicável e situação de revisão. **Revisão** guarda evidências e decisões. **Controle** informa a data usada, os métodos por página e as condições comerciais. O valor suspeito permanece acompanhado de pendência. A decisão de conferência fica registrada, sem sobrescrever o preço de origem.
+
+Na tela de revisão, **Alterações** mostra cada edição salva no lote, com o responsável, o horário e os campos antes e depois. Pelo histórico de importações, acesse **Histórico de alterações** para consultar todos os lotes que têm registros. As duas telas agrupam os registros por tabela e, dentro dela, por produto. Os grupos começam fechados. A planilha exportada inclui a aba **Alterações** com os registros do lote selecionado. O histórico de preço usa a vigência inicial da tabela como referência, preservando a comparação ao mudar a data do pedido.
 
 ## Implementação e escopo
 
@@ -66,5 +70,7 @@ O extrator cobre os layouts observados no PDF fornecido. Páginas não reconheci
 - [Planejamento](docs/superpowers/plans/2026-12-17-case-novo-ambiente.md)
 - [Requisitos e arquitetura](docs/superpowers/plans/requisitos-e-arquitetura.md)
 - [Resumo das ferramentas](entrega/ferramentas.md)
+
+A interface usa como referência a [loja oficial da Novo Ambiente](https://www.novoambiente.com/). O logotipo vem do cabeçalho oficial, e a foto da Linha Nave vem do Journal Novo Ambiente, com crédito na tela inicial. As fontes Lato e Tajawal e suas licenças estão em `static/fonts/`.
 
 A planilha e a apresentação são arquivos de entrega separados. Para reconstruir a apresentação localmente, instale `reportlab` e rode `python entrega/gerar_apresentacao.py`.
