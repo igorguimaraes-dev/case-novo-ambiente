@@ -10,7 +10,8 @@ from threading import Lock
 from flask import Flask, abort, jsonify, render_template, request, send_file
 from pdfplumber.utils.exceptions import PdfminerException
 
-from engine import SAMPLE, extract, manual_price_cents, page_image, priced, revision_changes, workbook
+from engine import (SAMPLE, extract, highlighted_excerpt, manual_price_cents, page_image, priced,
+                    quality_summary, recover_source_locations, revision_changes, variation_key, workbook)
 
 
 def create_app(database=None):
@@ -186,7 +187,8 @@ def create_app(database=None):
     @app.get("/api/lotes/<identifier>")
     def detail(identifier):
         batch, _, review, decisions = load_batch(identifier)
-        return jsonify(dict(batch, items=priced(batch, requested_date(), review),
+        rows = priced(batch, requested_date(), review)
+        return jsonify(dict(batch, items=rows, quality=quality_summary(batch, rows, decisions),
                             changes=revision_changes(batch, decisions)))
 
     @app.delete("/api/lotes/<identifier>")
@@ -254,10 +256,34 @@ def create_app(database=None):
         image.seek(0)
         return send_file(image, mimetype="image/png", max_age=300)
 
+    @app.get("/api/lotes/<identifier>/recorte/<int:item_id>/<kind>")
+    def source_excerpt(identifier, item_id, kind):
+        batch, raw, _, _ = load_batch(identifier)
+        item = next((row for row in batch["items"] if row["id"] == item_id), None)
+        if not item or kind not in ("original", "regra"):
+            abort(404, "Trecho não localizado.")
+        if kind == "regra" and "rule_page" not in item:
+            abort(404, "Trecho não localizado.")
+        key = "source_bounds" if kind == "original" else "rule_bounds"
+        location = item.get(key)
+        if location is None:
+            try:
+                with ocr_lock:
+                    location = recover_source_locations(raw).get(variation_key(item), {}).get(key)
+            except (ValueError, PdfminerException):
+                pass
+        if location is None:
+            abort(404, "Trecho não localizado.")
+        number = item["page"] if kind == "original" else item["rule_page"]
+        image = BytesIO()
+        highlighted_excerpt(raw, number, location).save(image, format="PNG")
+        image.seek(0)
+        return send_file(image, mimetype="image/png", max_age=300)
+
     @app.get("/api/lotes/<identifier>/excel")
     def excel(identifier):
         batch, _, review, decisions = load_batch(identifier)
-        return send_file(BytesIO(workbook(batch, requested_date(), review, revision_changes(batch, decisions))),
+        return send_file(BytesIO(workbook(batch, requested_date(), review, decisions)),
                          mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                          as_attachment=True, download_name=f"tabela-{batch['table']}-previa.xlsx")
 

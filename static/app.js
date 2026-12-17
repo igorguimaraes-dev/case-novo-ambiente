@@ -1,6 +1,9 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const reais = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const compactReais = new Intl.NumberFormat("pt-BR", {
+  style: "currency", currency: "BRL", notation: "compact", maximumFractionDigits: 1,
+});
 const pageSize = 10;
 let lot = null;
 let selected = null;
@@ -12,6 +15,7 @@ let auditLots = [];
 let uploadFile = null;
 let importing = false;
 let selectedForDeletion = null;
+let dashboardProduct = null;
 
 async function request(url, options) {
   const response = await fetch(url, options);
@@ -52,7 +56,7 @@ const matches = (terms, value) => {
 const importDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const auditDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 const reviewUrl = (id) => "/lotes/" + encodeURIComponent(id) + "/revisao";
-const URL_FILTERS = { pending: "pendentes", empty: "sem-preco", audit: "alteracoes" };
+const URL_FILTERS = { pending: "pendentes", empty: "sem-preco", audit: "alteracoes", dashboard: "dashboard" };
 const AUDIT_GROUPS = ".audit-batch, .audit-group";
 
 const LOT_STATUS = {
@@ -211,19 +215,43 @@ async function refresh(forceInspector = false) {
 }
 
 function render(revealSelection = false, forceInspector = false) {
+  const quality = lot.quality;
+  $("quality-pages").textContent = quality.pages_read + " de " + quality.pages_total;
+  $("quality-variants").textContent = quality.variants;
+  $("quality-ocr").textContent = quality.ocr_variants;
+  $("quality-resolved").textContent = quality.resolved;
+  $("quality").hidden = false;
   const search = searchTerms($("search").value);
   const showAudit = filter === "audit";
+  const showDashboard = filter === "dashboard";
   const auditAlreadyOpen = !$("audit-view").hidden;
   const counts = { all: lot.items.length, pending: lot.items.filter((i) => i.pending).length,
     empty: lot.items.filter((i) => i.price == null).length, audit: lot.changes.length };
   for (const button of document.querySelectorAll("[data-filter]")) {
     button.setAttribute("aria-pressed", String(button.dataset.filter === filter));
-    button.querySelector("span").textContent = counts[button.dataset.filter];
+    const count = button.querySelector("span");
+    if (count) count.textContent = counts[button.dataset.filter];
   }
   $("export").href = endpoint() + "/excel" + dateQuery();
   $("export").textContent = lot.issues.length || counts.pending ? "Exportar prévia Excel" : "Exportar Excel";
   $("audit-view").hidden = !showAudit;
-  $("split").hidden = showAudit;
+  $("dashboard-view").hidden = !showDashboard;
+  $("split").hidden = showAudit || showDashboard;
+  $("search").hidden = showDashboard;
+  const dashboardQuery = new URLSearchParams(dateQuery());
+  dashboardQuery.set("filtro", "dashboard");
+  $("dashboard-nav").href = reviewUrl(lot.sha256) + "?" + dashboardQuery;
+  if (showDashboard) {
+    $("dashboard-nav").setAttribute("aria-current", "page");
+    $("history").removeAttribute("aria-current");
+  } else {
+    $("dashboard-nav").removeAttribute("aria-current");
+    $("history").setAttribute("aria-current", "true");
+  }
+  if (showDashboard) {
+    renderDashboard(counts);
+    return;
+  }
   const searchLabel = showAudit ? "Buscar item ou responsável" : "Buscar código ou produto";
   $("search").placeholder = searchLabel;
   $("search").setAttribute("aria-label", searchLabel);
@@ -281,6 +309,124 @@ function render(revealSelection = false, forceInspector = false) {
   $("previous").disabled = page === 0;
   $("next").disabled = start + pageSize >= filtered.length;
   renderInspector(lot.items.find((item) => item.id === selected), forceInspector);
+}
+
+function renderDashboard(counts) {
+  const statusKey = lot.issues.length || !counts.all ? "incomplete"
+    : counts.pending ? "pending" : counts.empty ? "missing" : "complete";
+  const status = LOT_STATUS[statusKey];
+  $("dashboard-status").className = "status-badge " + status.tone;
+  $("dashboard-status").textContent = status.label;
+  $("dashboard-date").textContent = "Tabela nº " + lot.table + " · Data de referência " + displayDate($("date").value);
+
+  renderProductChart(lot.items);
+
+  const missingOnly = lot.items.filter((item) => !item.pending && item.price == null).length;
+  const categories = [
+    { label: "Com preço e sem pendência", count: counts.all - counts.pending - missingOnly, color: "#22613e" },
+    { label: "Para revisar", count: counts.pending, color: "#a21012" },
+    { label: "Sem preço e sem pendência", count: missingOnly, color: "#c26816" },
+  ];
+  let offset = 0;
+  const stops = [];
+  for (const category of categories) {
+    if (category.count === 0) continue;
+    const end = offset + category.count / counts.all * 100;
+    stops.push(category.color + " " + offset + "% " + end + "%");
+    offset = end;
+  }
+  $("state-pie").style.background = stops.length ? "conic-gradient(" + stops.join(", ") + ")" : "var(--line)";
+  $("state-total").textContent = counts.all;
+  $("state-legend").replaceChildren(...categories.map(({ label, count, color }) => {
+    const entry = node("li");
+    const swatch = node("span", "", "legend-swatch");
+    swatch.style.backgroundColor = color;
+    swatch.setAttribute("aria-hidden", "true");
+    entry.append(swatch, node("span", label), node("strong", count));
+    return entry;
+  }));
+
+  const adjusted = lot.items.filter((item) => item.commercial === "Preço manual");
+  $("dashboard-filled").textContent = adjusted.filter((item) => item.printed == null).length;
+  $("dashboard-corrected").textContent = adjusted.filter((item) => item.printed != null).length;
+}
+
+function summarizePrices(items) {
+  const pricedItems = items.filter((item) => item.price != null);
+  return {
+    count: items.length, priced: pricedItems.length,
+    total: pricedItems.reduce((sum, item) => sum + item.price, 0),
+    min: pricedItems.reduce((min, item) => Math.min(min ?? item.price, item.price), null),
+    max: pricedItems.reduce((max, item) => Math.max(max ?? item.price, item.price), null),
+  };
+}
+
+function showProductTotals(product) {
+  dashboardProduct = product?.name ?? null;
+  const detail = $("product-chart-detail");
+  if (!product) {
+    detail.textContent = "Nenhum produto disponível nesta tabela.";
+    return;
+  }
+  const label = node("strong", product.name);
+  const value = product.priced ? displayReais(product.total) : "Sem preço aplicável";
+  detail.replaceChildren(label, document.createTextNode(
+    " · " + product.count + " " + (product.count === 1 ? "variação" : "variações")
+    + " · " + product.priced + " com preço · Total " + value));
+}
+
+function renderProductChart(items) {
+  const grouped = new Map();
+  for (const item of items) {
+    if (!grouped.has(item.product)) grouped.set(item.product, []);
+    grouped.get(item.product).push(item);
+  }
+  const summary = summarizePrices(items);
+  $("dashboard-value-total").textContent = displayReais(summary.priced ? summary.total : null);
+  $("dashboard-value-average").textContent = displayReais(summary.priced ? Math.round(summary.total / summary.priced) : null);
+  $("dashboard-value-min").textContent = displayReais(summary.min);
+  $("dashboard-value-max").textContent = displayReais(summary.max);
+
+  const mode = $("product-chart-mode").value;
+  const products = [...grouped].map(([name, variants]) => ({ name, ...summarizePrices(variants) }));
+  products.sort((left, right) => right[mode] - left[mode] || left.name.localeCompare(right.name, "pt-BR"));
+  const chart = $("product-chart");
+  const leaders = products.slice(0, 8);
+  const peak = Math.max(1, ...leaders.map((product) => product[mode]));
+  $("product-chart-caption").textContent = leaders.length + " de " + products.length + " produtos por "
+    + (mode === "count" ? "quantidade de variações." : "soma dos preços das variações.");
+  showProductTotals(leaders.find((product) => product.name === dashboardProduct) || leaders[0]);
+  chart.replaceChildren(...leaders.map((product) => {
+    const entry = node("li");
+    const button = node("button", "", "product-column");
+    const fullValue = mode === "count" ? String(product.count)
+      : displayReais(product.priced ? product.total : null);
+    button.type = "button";
+    button.setAttribute("aria-label", product.name + " · " + fullValue);
+    button.setAttribute("aria-pressed", String(product.name === dashboardProduct));
+    button.title = product.name + " · " + fullValue;
+    const plot = node("span", "", "product-plot");
+    plot.style.setProperty("--bar-height", (product[mode] / peak * 100) + "%");
+    const value = mode === "count" || !product.priced ? fullValue : compactReais.format(product.total / 100);
+    plot.append(node("span", value, "product-bar-value"), node("span", "", "product-bar"));
+    button.append(plot, node("span", product.name, "product-axis-label"));
+    button.onclick = () => {
+      showProductTotals(product);
+      for (const column of chart.querySelectorAll(".product-column")) {
+        column.setAttribute("aria-pressed", String(column === button));
+      }
+    };
+    entry.append(button);
+    return entry;
+  }));
+  $("product-totals").replaceChildren(...products.map((product) => {
+    const row = node("tr");
+    row.append(node("td", product.name), node("td", product.count, "money"),
+      node("td", product.priced, "money"), node("td", displayReais(product.min), "money"),
+      node("td", displayReais(product.max), "money"),
+      node("td", displayReais(product.priced ? product.total : null), "money"));
+    return row;
+  }));
 }
 
 function updateAuditToggle() {
@@ -390,7 +536,7 @@ function auditCard(event) {
   return card;
 }
 
-function evidence(label, page, text) {
+function evidence(label, page, text, itemId, kind) {
   const block = node("div", "", "evidence");
   const line = node("div", "", "source-line");
   const link = node("a", "Abrir PDF ↗");
@@ -398,6 +544,12 @@ function evidence(label, page, text) {
   link.target = "_blank";
   link.rel = "noopener";
   line.append(node("strong", label + " · Página " + page), link);
+  const excerpt = node("img", "", "pdf-excerpt");
+  excerpt.alt = "Trecho destacado da página " + page + " do PDF";
+  const fallback = node("p", "Trecho sem destaque disponível. Consulte a página completa.", "muted");
+  fallback.hidden = true;
+  excerpt.onerror = () => { excerpt.hidden = true; fallback.hidden = false; };
+  excerpt.src = endpoint() + "/recorte/" + itemId + "/" + kind;
   const details = node("details");
   const image = node("img", "", "pdf-preview");
   image.alt = "Imagem da página " + page + " do PDF importado";
@@ -405,7 +557,7 @@ function evidence(label, page, text) {
   details.ontoggle = () => {
     if (details.open && !image.hasAttribute("src")) image.src = endpoint() + "/pagina/" + page;
   };
-  block.append(line, node("p", text, "source-text"), details);
+  block.append(line, excerpt, fallback, node("p", text, "source-text"), details);
   return block;
 }
 
@@ -471,8 +623,8 @@ function renderInspector(row, force = false) {
   }
   panel.append(comparison, node("p", row.commercial + " · " + displayDate($("date").value), "muted"));
   if (row.alert) panel.append(node("p", row.alert + ". Verifique a fonte ou confirme com o fornecedor.", "alert"));
-  panel.append(evidence("Tabela original", row.page, row.source));
-  if (row.rule_source) panel.append(evidence("Regra comercial", row.rule_page, row.rule_source));
+  panel.append(evidence("Tabela original", row.page, row.source, row.id, "original"));
+  if (row.rule_source) panel.append(evidence("Regra comercial", row.rule_page, row.rule_source, row.id, "regra"));
 
   const form = node("form");
   form.id = "review-form";
@@ -595,6 +747,20 @@ async function loadGlobalAudit() {
 }
 
 function initReview() {
+  $("dashboard-nav").onclick = (event) => {
+    if (!lot || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    filter = "dashboard";
+    page = 0;
+    saveReviewUrl(true);
+    render();
+  };
+  $("product-chart-mode").onchange = () => renderProductChart(lot.items);
+  $("dashboard-audit").onclick = () => {
+    const tab = document.querySelector('[data-filter="audit"]');
+    tab.click();
+    tab.focus();
+  };
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && filter === "audit") renderAudit([lot], searchTerms($("search").value), false);
   });

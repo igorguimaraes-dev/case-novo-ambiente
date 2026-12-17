@@ -7,6 +7,7 @@ import sqlite3
 
 import pytest
 from openpyxl import load_workbook
+from PIL import Image
 
 from app import create_app
 from engine import SAMPLE, extract, priced, workbook
@@ -256,3 +257,46 @@ def test_global_audit_separates_revisions_from_different_tables(batch, tmp_path)
     ]
     assert all(lot["changes"][0]["product"] == "Sofá Jatobá" for lot in batches)
     assert client.get("/api/lotes/lote-27").json["changes"] == batches[1]["changes"]
+
+
+def test_source_excerpt_for_table_errata_and_ocr_in_existing_lot(batch, tmp_path):
+    database = tmp_path / "lotes.sqlite"
+    client = create_app(database).test_client()
+    stored_items = [{key: value for key, value in item.items() if not key.endswith("_bounds")}
+                    for item in batch["items"]]
+    legacy = dict(batch, items=stored_items, filename=SAMPLE.name)
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO batches VALUES (?, ?, ?, ?)",
+                   (batch["sha256"], SAMPLE.read_bytes(), json.dumps(legacy), "2027-01-04"))
+    corrected = next(row for row in batch["items"] if (row["code"], row["option"]) == ("CAM-01", "Couro"))
+    ocr = next(row for row in batch["items"] if (row["code"], row["option"]) == ("JUC-01", "Grade 4"))
+    url = f"/api/lotes/{batch['sha256']}/recorte"
+    for item, kind in ((corrected, "original"), (corrected, "regra"), (ocr, "original")):
+        response = client.get(f"{url}/{item['id']}/{kind}")
+        assert response.status_code == 200
+        assert response.mimetype == "image/png"
+        crop = Image.open(BytesIO(response.data))
+        assert crop.height < 350
+        assert any(color == (165, 92, 0) for _, color in crop.getcolors(crop.width * crop.height))
+    assert client.get(f"{url}/{ocr['id']}/regra").status_code == 404
+
+
+def test_quality_summary_counts_ocr_and_only_resolved_pending_items(batch, tmp_path):
+    database = tmp_path / "lotes.sqlite"
+    client = create_app(database).test_client()
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO batches VALUES (?, ?, ?, ?)",
+                   (batch["sha256"], b"", json.dumps(batch), "2027-01-04"))
+    url = f"/api/lotes/{batch['sha256']}"
+    expected = dict(pages_read=5, pages_total=5, variants=104, ocr_variants=7, resolved=0)
+    assert client.get(url).json["quality"] == expected
+    flagged = next(row for row in priced(batch) if row["pending"])
+    decision = dict(decision="Conferido", author="Analista", note="Confirmado")
+    for item_id in (flagged["id"], 0):
+        assert client.post(f"{url}/revisao/{item_id}", json=decision).status_code == 200
+    assert client.get(url).json["quality"] == dict(expected, resolved=1)
+    control = load_workbook(BytesIO(client.get(url + "/excel").data))["Controle"]
+    metrics = dict(control.values)
+    assert (metrics["Páginas lidas"], metrics["Variações via OCR"], metrics["Pendências resolvidas"]) == ("5/5", 7, 1)
+    assert client.post(f"{url}/revisao/{flagged['id']}", json=dict(decision, decision="Pendente")).status_code == 200
+    assert client.get(url).json["quality"]["resolved"] == 0

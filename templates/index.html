@@ -14,7 +14,10 @@
     </a>
     <nav class="primary-nav" aria-label="Navegação principal">
       <a href="{{ url_for('index') }}"{% if view == "home" %} aria-current="page"{% endif %}>Central de preços</a>
-      <a id="history" href="{{ url_for('imports_page') }}"{% if view == "history" %} aria-current="page"{% elif view in ["upload", "review", "audit"] %} aria-current="true"{% endif %}>Importações</a>
+      <a id="history" href="{{ url_for('imports_page') }}"{% if view == "history" %} aria-current="page"{% elif view in ["upload", "review", "audit"] and request.args.get("filtro") != "dashboard" %} aria-current="true"{% endif %}>Importações</a>
+      {% if view == "review" %}
+      <a id="dashboard-nav" href="{{ url_for('review_page', identifier=lot_id, filtro='dashboard', data=request.args.get('data')) }}"{% if request.args.get("filtro") == "dashboard" %} aria-current="page"{% endif %}>Dashboard</a>
+      {% endif %}
     </nav>
     {% if view == "review" %}<span class="breadcrumb muted" id="crumb">/ Tabela nº {{ table }}</span>{% endif %}
     {% if view in ["history", "review", "audit"] %}<a class="button" id="open-upload" href="{{ url_for('new_import_page') }}">＋ Nova importação</a>{% endif %}
@@ -100,6 +103,15 @@
         </div>
         <a class="button primary" id="export" download hidden>Exportar Excel</a>
       </header>
+      <section id="quality" class="quality-summary" aria-labelledby="quality-title" hidden>
+        <h2 id="quality-title">Qualidade do lote</h2>
+        <dl>
+          <div><dt>Páginas lidas</dt><dd id="quality-pages"></dd></div>
+          <div><dt>Variações extraídas</dt><dd id="quality-variants"></dd></div>
+          <div><dt>Variações via OCR</dt><dd id="quality-ocr"></dd></div>
+          <div><dt>Pendências resolvidas</dt><dd id="quality-resolved"></dd></div>
+        </dl>
+      </section>
       <div class="toolbar" id="review-toolbar" hidden>
         <div class="filters" aria-label="Filtrar por situação">
           <button data-filter="all" aria-pressed="true">Todos <span></span></button>
@@ -128,6 +140,69 @@
         <aside id="inspector" aria-label="Revisão do item" hidden></aside>
       </div>
       {% include "audit.html" %}
+      <section id="dashboard-view" class="dashboard-view" aria-labelledby="dashboard-title" hidden>
+        <header class="dashboard-heading">
+          <div>
+            <h2 id="dashboard-title">Visão geral da tabela</h2>
+            <p class="muted" id="dashboard-date"></p>
+          </div>
+          <span id="dashboard-status" class="status-badge"></span>
+        </header>
+        <dl class="dashboard-values" aria-label="Resumo dos preços aplicáveis">
+          <div><dt>Soma dos preços aplicáveis</dt><dd id="dashboard-value-total"></dd></div>
+          <div><dt>Preço médio por variação</dt><dd id="dashboard-value-average"></dd></div>
+          <div><dt>Menor preço</dt><dd id="dashboard-value-min"></dd></div>
+          <div><dt>Maior preço</dt><dd id="dashboard-value-max"></dd></div>
+        </dl>
+        <div class="dashboard-charts">
+          <section class="chart-panel product-panel" aria-labelledby="product-chart-title">
+            <header class="dashboard-heading">
+              <div>
+                <h3 id="product-chart-title">Comparação por produto</h3>
+                <p class="muted" id="product-chart-caption"></p>
+              </div>
+              <label class="chart-mode">Exibir
+                <select id="product-chart-mode">
+                  <option value="count">Quantidade de variações</option>
+                  <option value="total">Valor total (R$)</option>
+                </select>
+              </label>
+            </header>
+            <div class="product-chart-scroll">
+              <ol class="product-chart" id="product-chart" aria-label="Produtos em destaque"></ol>
+            </div>
+            <p id="product-chart-detail" class="product-chart-detail" aria-live="polite"></p>
+            <details class="product-totals">
+              <summary>Ver totais de todos os produtos</summary>
+              <div class="table-scroll">
+                <table class="product-totals-table">
+                  <thead><tr><th>Produto</th><th class="money">Variações</th><th class="money">Com preço</th><th class="money">Menor preço</th><th class="money">Maior preço</th><th class="money">Total</th></tr></thead>
+                  <tbody id="product-totals"></tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+          <section class="chart-panel" aria-labelledby="state-chart-title">
+            <h3 id="state-chart-title">Situação das variações</h3>
+            <p class="muted">Cada variação entra em uma única categoria.</p>
+            <div class="state-chart">
+              <div class="state-pie" id="state-pie" aria-hidden="true"><div><strong id="state-total"></strong><small>variações</small></div></div>
+              <ul class="state-legend" id="state-legend"></ul>
+            </div>
+          </section>
+          <section class="chart-panel dashboard-adjustments" aria-labelledby="adjustments-title">
+            <div>
+              <h3 id="adjustments-title">Preços ajustados na revisão</h3>
+              <p class="muted">Valores manuais conferidos e aplicáveis na data selecionada.</p>
+            </div>
+            <dl class="lot-metrics">
+              <div><dt>Preenchidos</dt><dd id="dashboard-filled"></dd></div>
+              <div><dt>Corrigidos</dt><dd id="dashboard-corrected"></dd></div>
+            </dl>
+            <button type="button" id="dashboard-audit">Ver alterações →</button>
+          </section>
+        </div>
+      </section>
     </section>
     {% elif view == "upload" %}
     <section class="upload-page">

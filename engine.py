@@ -8,10 +8,12 @@ from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 
 import numpy as np
 import pdfplumber
 import pypdfium2
+from PIL import Image, ImageDraw
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -24,6 +26,7 @@ DAY = r"\d{2}/\d{2}/\d{4}"
 GRADES = ["Grade 1", "Grade 2", "Grade 3", "Grade 4", "Couro"]
 SAMPLE_NAME = "Case_IA_Tabela_de_Precos_Exemplo.pdf"
 SAMPLE = Path(os.environ.get("CASE_SAMPLE_PDF", Path(__file__).with_name(SAMPLE_NAME)))
+PDF_RENDER_LOCK = Lock()
 
 
 def br_date(value):
@@ -64,6 +67,25 @@ def joined(row):
     return " ".join(w["text"] for w in row)
 
 
+def bounds(words, width, height):
+    return [float(min(w["x0"] for w in words) / width),
+            float(min(w["top"] for w in words) / height),
+            float(max(w["x1"] for w in words) / width),
+            float(max(w["bottom"] for w in words) / height)]
+
+
+def located_matches(pattern, words):
+    offset = 0
+    spans = []
+    for word in words:
+        end = offset + len(word["text"])
+        spans.append((offset, end, word))
+        offset = end + 1
+    return [(match, [word for start, end, word in spans
+                     if start < match.end() and end > match.start()])
+            for match in re.finditer(pattern, joined(words))]
+
+
 def matrix(page, names):
     output = []
     words = page.extract_words()
@@ -79,11 +101,12 @@ def matrix(page, names):
         if name:
             names[group] = name
         config = joined([w for w in row if starts["Configuração"] - 2 <= w["x0"] < starts["Medidas"] - 2])
-        values = re.findall(PRICE, joined([w for w in row if w["x0"] >= first_grade - 25]))
+        values = located_matches(PRICE, [w for w in row if w["x0"] >= first_grade - 25])
         if len(values) != 5 or group not in names:
             raise ValueError(f"Linha {code} sem cinco opções ou sem produto")
-        output.extend(item(code, names[group], config, option, raw, page.page_number, joined(row))
-                      for option, raw in zip(GRADES, values, strict=True))
+        output.extend(item(code, names[group], config, option, match[0], page.page_number, joined(row),
+                           source_bounds=bounds(words, page.width, page.height))
+                      for option, (match, words) in zip(GRADES, values, strict=True))
     return output
 
 
@@ -107,9 +130,12 @@ def blocks(page):
                 raws = [a or b for a, b in values]
                 if len(raws) not in (1, 2) or not product or (len(raws) == 2 and not promo_end):
                     raise ValueError(f"Preço ou condição indefinidos em {code}")
-                extra = {}
+                # Promotion rows contain both amounts. Highlight both to preserve the comparison.
+                located = located_matches(rf"R\$\s*(?:{MONEY})|sob consulta", row)
+                price_words = [word for _, words in located for word in words]
+                extra = {"source_bounds": bounds(price_words or row, page.width, page.height)}
                 if len(raws) == 2:
-                    extra = dict(regular=cents(raws[0]), promo_end=br_date(promo_end[1]))
+                    extra.update(regular=cents(raws[0]), promo_end=br_date(promo_end[1]))
                 output.append(item(code, product, config, option.strip().rstrip("*"), raws[-1],
                                    page.page_number, label, **extra))
             elif all("Bold" in w["fontname"] for w in row) and not label.startswith("R$"):
@@ -123,9 +149,27 @@ def ocr_engine():
 
 
 def page_image(raw, number, scale=1.6):
-    with pypdfium2.PdfDocument(raw) as document:
+    with PDF_RENDER_LOCK, pypdfium2.PdfDocument(raw) as document:
         with closing(document[number - 1]) as page:
             return page.render(scale=scale).to_pil().convert("RGB")
+
+
+def highlighted_excerpt(raw, number, location):
+    page = page_image(raw, number, 2.5)
+    width, height = page.size
+    x0, y0, x1, y1 = (round(value * size) for value, size in zip(location, (width, height, width, height)))
+    padding = max(8, round(height * .004))
+    marked = (max(0, x0 - padding), max(0, y0 - padding), min(width - 1, x1 + padding), min(height - 1, y1 + padding))
+    left = max(0, marked[0] - round(width * .14))
+    right = min(width, marked[2] + round(width * .14))
+    top = max(0, marked[1] - round(height * .022))
+    bottom = min(height, marked[3] + round(height * .022))
+    crop = page.crop((left, top, right, bottom)).convert("RGBA")
+    overlay = Image.new("RGBA", crop.size)
+    draw = ImageDraw.Draw(overlay)
+    draw.rectangle((marked[0] - left, marked[1] - top, marked[2] - left, marked[3] - top),
+                   fill=(255, 219, 93, 76), outline=(165, 92, 0, 255), width=3)
+    return Image.alpha_composite(crop, overlay).convert("RGB")
 
 
 def scanned(raw, page):
@@ -166,7 +210,8 @@ def scanned(raw, page):
                 if len(found) == 1:
                     value = found[0]
                     output.append(item(code, product, "", option, value["text"], page, joined(row),
-                                       confidence=value["confidence"]))
+                                       confidence=value["confidence"],
+                                       source_bounds=bounds([value], image.width, image.height)))
                 elif not found:
                     # OCR often discards isolated rules. Check the actual image for a horizontal mark.
                     x = int((header["x0"] + header["x1"]) / 2)
@@ -175,7 +220,10 @@ def scanned(raw, page):
                     yy, xx = np.where(patch < 110)
                     if not len(xx) or np.ptp(xx) < 5 or np.ptp(yy) > 4 or np.ptp(xx) > 22:
                         raise ValueError(f"OCR sem evidência legível para {code} {option}")
-                    output.append(item(code, product, "", option, "—", page, "Traço localizado na imagem"))
+                    mark = dict(x0=x - 30 + xx.min(), x1=x - 30 + xx.max() + 1,
+                                top=y - 16 + yy.min(), bottom=y - 16 + yy.max() + 1)
+                    output.append(item(code, product, "", option, "—", page, "Traço localizado na imagem",
+                                       source_bounds=bounds([mark], image.width, image.height)))
                 else:
                     raise ValueError(f"OCR retornou mais de um preço para {code} {option}")
         elif len(values) == 1:
@@ -183,7 +231,8 @@ def scanned(raw, page):
             index = row.index(value)
             option = row[index - 1]["text"]
             output.append(item(code, product, "", labels.get(option, option), value["text"],
-                               page, joined(row), confidence=value["confidence"]))
+                               page, joined(row), confidence=value["confidence"],
+                               source_bounds=bounds([value], image.width, image.height)))
         else:
             raise ValueError("OCR encontrou linha ambígua")
     return output
@@ -191,13 +240,18 @@ def scanned(raw, page):
 
 def corrections(items, note, page):
     issues = []
+    lines_by_code = {}
+    for row in lines(page.extract_words()):
+        header = re.search(rf"\(({CODE})\)", joined(row))
+        if header:
+            lines_by_code[header[1]] = row
     for line in note.splitlines():
         code = re.search(rf"\(({CODE})\)", line)
         if not code:
             continue
         targets = [i for i in items if i["code"] == code[1] and i["option"].casefold() in line.casefold()]
         if len(targets) != 1 or "rule_source" in targets[0]:
-            issues.append(f"Página {page}: errata ambígua para {code[1]}")
+            issues.append(f"Página {page.page_number}: errata ambígua para {code[1]}")
             continue
         target = targets[0]
         amount = re.search(rf"R\$\s*({MONEY})", line)
@@ -206,14 +260,16 @@ def corrections(items, note, page):
             target["end"] = br_date(deadline[0])
         elif "volta a valer" in line and deadline and amount:
             if (target.get("promo_end"), target.get("regular")) != (br_date(deadline[0]), cents(amount[1])):
-                issues.append(f"Página {page}: promoção e errata divergem para {code[1]}")
+                issues.append(f"Página {page.page_number}: promoção e errata divergem para {code[1]}")
                 continue
         elif amount and "está errado" in line:
             target["corrected"] = cents(amount[1])
         else:
-            issues.append(f"Página {page}: regra desconhecida para {code[1]}")
+            issues.append(f"Página {page.page_number}: regra desconhecida para {code[1]}")
             continue
-        target.update(rule_page=page, rule_source=line.replace("(cid:127) ", ""))
+        target.update(rule_page=page.page_number, rule_source=line.replace("(cid:127) ", ""))
+        if code[1] in lines_by_code:
+            target["rule_bounds"] = bounds(lines_by_code[code[1]], page.width, page.height)
     return issues
 
 
@@ -233,7 +289,7 @@ def extract(raw):
             txt = page.extract_text() or ""
             number = page.page_number
             count = len(items)
-            method = "Texto"
+            method, read = "Texto", True
             try:
                 if number == 1:
                     method = "Condições gerais"
@@ -241,7 +297,7 @@ def extract(raw):
                     items.extend(matrix(page, names))
                 elif "Mesas, cadeiras e aparadores" in txt and "Correções desta edição" in txt:
                     items.extend(blocks(page))
-                    notes.append((number, txt.split("Correções desta edição", 1)[1]))
+                    notes.append((page, txt.split("Correções desta edição", 1)[1]))
                 elif not txt.strip():
                     method = "OCR"
                     items.extend(scanned(raw, number))
@@ -250,8 +306,11 @@ def extract(raw):
                 if number > 1 and len(items) == count:
                     raise ValueError("Nenhuma variação encontrada")
             except (ValueError, StopIteration, IndexError) as error:
+                read = False
                 issues.append(f"Página {number}: {str(error) or 'estrutura não reconhecida'}")
-            sheets.append(dict(page=number, method=method, count=len(items) - count))
+            sheets.append(dict(page=number, method=method, count=len(items) - count, read=read))
+        for page, note in notes:
+            issues.extend(corrections(items, note, page))
     seen = set()
     for index, row in enumerate(items):
         key = row["code"], row["config"], row["option"]
@@ -259,11 +318,18 @@ def extract(raw):
             issues.append(f"Variação duplicada: {row['code']} / {row['option']}")
         seen.add(key)
         row["id"] = index
-    for number, note in notes:
-        issues.extend(corrections(items, note, number))
     return dict(supplier=title[1], table=title[2], start=br_date(validity[1]),
                 sha256=sha256(raw).hexdigest(), issues=issues, pages=sheets, items=items,
                 conditions=cover.split("Grades de tecido")[0].split("Condições gerais")[-1].strip())
+
+
+def variation_key(item):
+    return item["page"], item["code"], item["config"], item["option"]
+
+
+@lru_cache(maxsize=3)
+def recover_source_locations(raw):
+    return {variation_key(row): row for row in extract(raw)["items"]}
 
 
 def confirmed_manual_price(review):
@@ -344,7 +410,20 @@ def revision_changes(batch, revisions):
     return list(reversed(changes))
 
 
-def workbook(batch, when=None, reviews=None, changes=()):
+def quality_summary(batch, rows, revisions):
+    flagged = {item["id"] for item in priced(batch) if item["pending"]}
+    flagged.update(revision["item"] for revision in revisions if revision["decision"] == "Pendente")
+    return {
+        "pages_read": sum(page.get("read", page["method"] == "Condições gerais" or page["count"] > 0)
+                          for page in batch["pages"]),
+        "pages_total": len(batch["pages"]),
+        "variants": len(rows),
+        "ocr_variants": sum(page["count"] for page in batch["pages"] if page["method"] == "OCR"),
+        "resolved": sum(item["id"] in flagged and item["review"].get("decision") == "Conferido" for item in rows),
+    }
+
+
+def workbook(batch, when=None, reviews=None, revisions=()):
     book = Workbook()
     prices = book.active
     prices.title = "Preços"
@@ -358,6 +437,7 @@ def workbook(batch, when=None, reviews=None, changes=()):
                    "Preço informado (R$)"])
     day = when or date.fromisoformat(batch["start"])
     rows = priced(batch, day, reviews)
+    quality = quality_summary(batch, rows, revisions)
     for i in rows:
         value = None if i["price"] is None else i["price"] / 100
         prices.append([i["product"], i["variation"], value, i["code"], i["commercial"],
@@ -377,7 +457,7 @@ def workbook(batch, when=None, reviews=None, changes=()):
                        r.get("author"), r.get("at"), None if manual is None else manual / 100])
         review.cell(review.max_row, 13).number_format = '"R$" #,##0.00'
     audit.append(["Data e hora (UTC)", "Alterado por", "Código", "Produto", "Variação", "Campo", "Antes", "Depois"])
-    for event in changes:
+    for event in revision_changes(batch, revisions):
         for field in event["fields"]:
             before, after = field["before"], field["after"]
             if field["money"]:
@@ -394,6 +474,8 @@ def workbook(batch, when=None, reviews=None, changes=()):
         ("SHA-256", batch["sha256"]), ("Data de referência", day),
         ("Estado do lote", "Incompleto" if batch["issues"] else "Prévia para conferência"),
         ("Variações", len(rows)), ("Pendências", sum(i["pending"] for i in rows)),
+        ("Páginas lidas", f"{quality['pages_read']}/{quality['pages_total']}"),
+        ("Variações via OCR", quality["ocr_variants"]), ("Pendências resolvidas", quality["resolved"]),
         ("Sem preço aplicável", sum(i["price"] is None for i in rows)),
         ("Condições da fonte", batch["conditions"]),
     ]:

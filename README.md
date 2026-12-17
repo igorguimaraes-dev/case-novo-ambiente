@@ -43,7 +43,7 @@ Abra <http://127.0.0.1:8000> e selecione **Nova importação** para enviar o PDF
 As telas têm endereços próprios. `/` abre a central, `/importacoes` abre o histórico e `/importacoes/nova` abre o envio de PDF. Cada lote fica em `/lotes/<id>/revisao`. O endereço da revisão preserva o item selecionado, o filtro e a data quando definidos. O link funciona em outro navegador que acesse a mesma instância e tenha o lote salvo.
 
 1. Na central de importações, clique em **Continuar revisão** para abrir o último lote. A primeira pendência, quando houver, aparece no painel lateral. Consulte a página 2 do PDF do case e registre a decisão sobre a Grade 2 do Sofá Jatobá.
-2. Pesquise **CAM-01** e abra **Couro**. Compare o preço impresso com a errata da página 4.
+2. Pesquise **CAM-01** e abra **Couro**. Compare os dois recortes destacados no PDF, um da tabela original na página 2 e outro da errata na página 4. Use **Abrir PDF** para consultar a página completa.
 3. Pesquise **ALE-65** e altere a data do pedido de 31/01/2027 para 01/02/2027 para ver o fim da promoção.
 4. Exporte a prévia em Excel. Volte a **Importações** para reabrir o lote e consultar as decisões registradas.
 
@@ -57,6 +57,10 @@ O aplicativo guarda as revisões em SQLite. Se a variação estiver sem preço, 
 ```
 
 A aba **Preços** contém produto, variação, preço aplicável e situação de revisão. **Revisão** guarda evidências e decisões. **Controle** informa a data usada, os métodos por página e as condições comerciais. O valor suspeito permanece acompanhado de pendência. A decisão de conferência fica registrada, sem sobrescrever o preço de origem.
+
+O painel **Qualidade do lote** e a aba **Controle** do Excel mostram páginas lidas, variações extraídas, variações recuperadas por OCR e pendências resolvidas. Uma pendência resolvida é um item anteriormente sinalizado ou marcado como pendente cuja decisão atual é **Conferido**. Os indicadores são calculados a partir da Tabela 27 e das revisões registradas.
+
+O link **Dashboard**, no cabeçalho da revisão, mostra soma, média, menor e maior preço aplicável na data selecionada. As barras verticais comparam os oito produtos com maior soma de preços ou maior quantidade de variações, conforme o modo escolhido. A tabela abaixo mostra os totais de todos os produtos. A soma considera uma vez o preço aplicável de cada variação, sem quantidade de compra. No gráfico de pizza, uma variação pendente aparece apenas em **Para revisar**, ainda que esteja sem preço.
 
 Na tela de revisão, **Alterações** mostra cada edição salva no lote, com o responsável, o horário e os campos antes e depois. Pelo histórico de importações, acesse **Histórico de alterações** para consultar todos os lotes que têm registros. As duas telas agrupam os registros por tabela e, dentro dela, por produto. Os grupos começam fechados. A planilha exportada inclui a aba **Alterações** com os registros do lote selecionado. O histórico de preço usa a vigência inicial da tabela como referência, preservando a comparação ao mudar a data do pedido.
 
