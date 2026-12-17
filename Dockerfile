@@ -15,7 +15,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
-COPY app.py engine.py main.py test_case.py ./
+COPY app.py consulta.py engine.py main.py mcp_server.py test_case.py ./
 COPY static/ static/
 COPY templates/ templates/
 COPY tests/ tests/

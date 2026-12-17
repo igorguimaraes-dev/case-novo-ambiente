@@ -1,6 +1,9 @@
 services:
   app:
     build: .
+    environment:
+      CASE_ANSWER_MODEL: "${CASE_ANSWER_MODEL:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
     ports:
       - "127.0.0.1:${PORT:-8000}:8000"
     volumes:

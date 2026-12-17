@@ -55,7 +55,6 @@ const matches = (terms, value) => {
 };
 const importDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const auditDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
-const reviewUrl = (id) => "/lotes/" + encodeURIComponent(id) + "/revisao";
 const URL_FILTERS = { pending: "pendentes", empty: "sem-preco", audit: "alteracoes", dashboard: "dashboard" };
 const AUDIT_GROUPS = ".audit-batch, .audit-group";
 
@@ -82,7 +81,7 @@ function renderHistory() {
     const status = node("td");
     status.append(node("span", label, "status-badge " + tone));
     const open = node("a", "Abrir →", "button open-record");
-    open.href = reviewUrl(entry.id);
+    open.href = entry.review_url;
     open.setAttribute("aria-label", "Abrir tabela " + entry.table + " de " + entry.supplier);
     const action = node("td");
     const remove = node("button", "Excluir", "delete-record");
@@ -158,7 +157,7 @@ async function loadImports() {
       $("latest-missing").textContent = latest.missing_prices;
       const action = $("resume-lot");
       action.textContent = status.action;
-      action.href = reviewUrl(latest.id) + status.query;
+      action.href = latest.review_url + status.query;
       action.title = latest.status === "complete" ? "Abrir lote concluído" : status.label;
     }
   }
@@ -240,7 +239,7 @@ function render(revealSelection = false, forceInspector = false) {
   $("search").hidden = showDashboard;
   const dashboardQuery = new URLSearchParams(dateQuery());
   dashboardQuery.set("filtro", "dashboard");
-  $("dashboard-nav").href = reviewUrl(lot.sha256) + "?" + dashboardQuery;
+  $("dashboard-nav").href = lot.review_url + "?" + dashboardQuery;
   if (showDashboard) {
     $("dashboard-nav").setAttribute("aria-current", "page");
     $("history").removeAttribute("aria-current");
@@ -482,7 +481,7 @@ function auditBatch(batch, events, expanded) {
   meta.append(imported);
   if (document.body.dataset.view === "audit") {
     const link = node("a", "Abrir lote →");
-    link.href = reviewUrl(batch.sha256) + "?filtro=alteracoes";
+    link.href = batch.review_url + "?filtro=alteracoes";
     meta.append(link);
   }
   contents.append(meta);
@@ -687,7 +686,7 @@ async function importPdf(data, control) {
   if ($("upload-error")) $("upload-error").hidden = true;
   try {
     const result = await request("/api/lotes", { method: "POST", body: data });
-    location.assign(reviewUrl(result.id) + "?importado=1");
+    location.assign(result.review_url + "?importado=1");
   } catch (error) {
     if ($("upload-error")) {
       $("upload-error").textContent = error.message;
@@ -746,7 +745,196 @@ async function loadGlobalAudit() {
   renderAudit(auditLots, searchTerms($("audit-search").value), false);
 }
 
+function initTableAssistant(getContext) {
+  const form = $("ask-table-form");
+  const question = $("table-question");
+  const transcript = $("chat-messages");
+  const viewport = $("chat-scroll");
+  const suggestions = $("chat-suggestions");
+  const submit = $("ask-table");
+  const threads = new Map();
+  let displayed = null;
+
+  function message(role, content) {
+    const entry = node("article", "", "chat-message chat-" + role);
+    if (role === "agent") entry.append(node("span", "✦", "chat-avatar"));
+    const bubble = node("div", "", "chat-bubble");
+    bubble.append(node("span", role === "agent" ? "Agente IA" : "Você", "chat-speaker sr-only"),
+      node("p", content, "chat-text"));
+    entry.append(bubble);
+    return entry;
+  }
+
+  function scrollToLatest() { viewport.scrollTop = viewport.scrollHeight; }
+
+  function showThread(context) {
+    const key = context?.id ?? null;
+    if (key === displayed && transcript.childElementCount) return;
+    displayed = key;
+    if (!threads.has(key)) {
+      threads.set(key, { lastItem: null, busy: false, messages: [
+        message("agent", "Olá! Posso consultar preços, vigências e correções deste lote. Quando encontrar uma resposta, mostro o trecho do PDF para você conferir."),
+      ] });
+    }
+    const thread = threads.get(key);
+    transcript.replaceChildren(...thread.messages);
+    question.value = "";
+    suggestions.hidden = thread.messages.length > 1;
+    submit.disabled = thread.busy;
+    scrollToLatest();
+  }
+
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const context = getContext();
+    const text = question.value.trim();
+    if (!context || !text) return;
+    showThread(context);
+    const thread = threads.get(context.id);
+    if (thread.busy) return;
+    thread.busy = true;
+    submit.disabled = true;
+    question.value = "";
+    suggestions.hidden = true;
+    const sent = message("user", text);
+    const reply = message("agent", "Consultando o lote…");
+    const answer = reply.querySelector(".chat-text");
+    const sources = node("ul", "", "chat-sources");
+    sources.setAttribute("aria-label", "Fontes da resposta");
+    thread.messages.push(sent, reply);
+    transcript.append(sent, reply);
+    scrollToLatest();
+    try {
+      const result = await request("/api/lotes/" + encodeURIComponent(context.id) + "/perguntar", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pergunta: text, data: context.date, contexto: thread.lastItem }),
+      });
+      answer.textContent = result.answer;
+      const ids = [...new Set(result.items.map((row) => row.id))];
+      thread.lastItem = ids.length === 1 ? ids[0] : null;
+      for (const row of result.items) {
+        const entry = node("li");
+        entry.append(node("strong", row.code + " · " + displayDate(row.date)));
+        const value = row.price == null ? "Sem preço aplicável" : displayReais(row.price);
+        entry.append(node("p", value + " · " + row.status + (row.pending ? " · Para revisar" : ""), "muted"));
+        for (const source of row.sources) {
+          const links = node("span", "", "answer-links");
+          for (const [label, url] of [[source.label + " · pág. " + source.page, source.pdf],
+                                      ["Ver destaque", source.excerpt]]) {
+            const link = node("a", label);
+            link.href = url;
+            link.target = "_blank";
+            link.rel = "noopener";
+            links.append(link);
+          }
+          entry.append(links);
+        }
+        sources.append(entry);
+      }
+      if (sources.childElementCount) reply.querySelector(".chat-bubble").append(sources);
+    } catch (error) {
+      answer.textContent = error.message;
+    } finally {
+      thread.busy = false;
+      if (displayed === context.id) {
+        submit.disabled = false;
+        scrollToLatest();
+      }
+    }
+  };
+  question.onkeydown = (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  };
+  for (const example of document.querySelectorAll("[data-question]")) {
+    example.onclick = () => {
+      if (submit.disabled) return;
+      question.value = example.dataset.question;
+      form.requestSubmit();
+    };
+  }
+  showThread(getContext());
+  return { refresh: () => showThread(getContext()) };
+}
+
+function initHomeAgent() {
+  const dialog = $("agent-dialog");
+  const run = $("run-eval");
+  const result = $("eval-result");
+  const cases = $("eval-cases");
+  let selectedLot = null;
+  const picker = $("agent-lot-select");
+  const chat = initTableAssistant(() => selectedLot && { id: selectedLot.id, date: selectedLot.start });
+  function selectLot(lot) {
+    if (selectedLot?.id !== lot?.id) {
+      result.hidden = true;
+      cases.replaceChildren();
+      $("agent-evaluation").open = false;
+    }
+    selectedLot = lot;
+    $("agent-lot").textContent = lot
+      ? lot.supplier + " · Tabela nº " + lot.table
+      : "Importe uma tabela para conversar com o agente.";
+    $("agent-tools").hidden = !lot;
+    $("agent-evaluation").hidden = lot?.table !== "27";
+    if (lot) chat.refresh();
+  }
+  picker.onchange = () => selectLot(records.find((lot) => lot.id === picker.value));
+  $("open-agent").onclick = async () => {
+    $("agent-lot").textContent = "Carregando lotes importados…";
+    $("agent-tools").hidden = true;
+    dialog.showModal();
+    try {
+      await loadImports();
+      const chosen = records.find((lot) => lot.id === selectedLot?.id) ?? records[0];
+      picker.replaceChildren(...records.map((lot) => {
+        const option = node("option", lot.supplier + " · Tabela " + lot.table + " · " + importDate.format(new Date(lot.created)));
+        option.value = lot.id;
+        return option;
+      }));
+      $("agent-picker").hidden = records.length < 2;
+      if (chosen) picker.value = chosen.id;
+      selectLot(chosen);
+    } catch (error) {
+      $("agent-lot").textContent = error.message;
+    }
+  };
+  $("close-agent").onclick = () => dialog.close();
+  run.onclick = async () => {
+    if (!selectedLot || run.disabled) return;
+    const evaluatedLot = selectedLot.id;
+    run.disabled = true;
+    result.hidden = false;
+    result.textContent = "Executando a avaliação…";
+    cases.replaceChildren();
+    try {
+      const evaluation = await request("/api/lotes/" + encodeURIComponent(evaluatedLot) + "/avaliar",
+                                       { method: "POST" });
+      if (selectedLot?.id !== evaluatedLot) return;
+      result.textContent = evaluation.passed + " de " + evaluation.total + " casos aprovados.";
+      const values = (items) => items.length ? items.map((value) => value == null
+        ? "Sem preço" : displayReais(value)).join(" · ") : "Sem resultado";
+      cases.replaceChildren(...evaluation.cases.map((test) => {
+        const entry = node("li");
+        const heading = node("div", "", "eval-case-header");
+        heading.append(node("strong", test.name), node("span", test.passed ? "Aprovado" : "Verificar",
+          "status-badge " + (test.passed ? "success" : "warning")));
+        entry.append(heading, node("p", test.question, "muted"), node("p", values(test.actual)));
+        if (!test.passed) entry.append(node("p", "Esperado: " + values(test.expected), "muted"));
+        return entry;
+      }));
+    } catch (error) {
+      if (selectedLot?.id === evaluatedLot) result.textContent = error.message;
+    } finally {
+      run.disabled = false;
+    }
+  };
+}
+
 function initReview() {
+  initTableAssistant(() => lot && { id: lot.sha256, date: $("date").value });
   $("dashboard-nav").onclick = (event) => {
     if (!lot || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -796,6 +984,7 @@ if ($("records") || $("latest-lot")) {
   loadImports().catch(showError);
 }
 if ($("upload-form")) initUpload();
+if ($("open-agent")) initHomeAgent();
 if ($("audit-toggle")) initAuditToggle();
 if ($("audit-search")) {
   $("audit-search").oninput = () => renderAudit(auditLots, searchTerms($("audit-search").value), true);

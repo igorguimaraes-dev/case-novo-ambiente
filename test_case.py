@@ -4,12 +4,14 @@ from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 
 import pytest
 from openpyxl import load_workbook
 from PIL import Image
 
 from app import create_app
+from consulta import EVAL_CASES
 from engine import SAMPLE, extract, priced, workbook
 
 
@@ -300,3 +302,142 @@ def test_quality_summary_counts_ocr_and_only_resolved_pending_items(batch, tmp_p
     assert (metrics["Páginas lidas"], metrics["Variações via OCR"], metrics["Pendências resolvidas"]) == ("5/5", 7, 1)
     assert client.post(f"{url}/revisao/{flagged['id']}", json=dict(decision, decision="Pendente")).status_code == 200
     assert client.get(url).json["quality"]["resolved"] == 0
+
+
+@pytest.fixture
+def consultation_database(batch, tmp_path):
+    database = tmp_path / "consulta.sqlite"
+    app = create_app(database)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT INTO batches VALUES (?, ?, ?, ?)",
+                   (batch["sha256"], SAMPLE.read_bytes(), json.dumps(batch), "2027-01-04"))
+    return database, app.test_client()
+
+
+@pytest.mark.parametrize(("question", "expected", "refs", "phrases"), [case[1:] for case in EVAL_CASES])
+def test_consulta_eval(batch, consultation_database, monkeypatch, question, expected, refs, phrases):
+    monkeypatch.delenv("CASE_ANSWER_MODEL", raising=False)
+    _, client = consultation_database
+    response = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={"pergunta": question})
+    assert response.status_code == 200
+    result = response.json
+    assert [item["price"] for item in result["items"]] == expected
+    assert [[source["page"] for source in item["sources"]] for item in result["items"]] == refs
+    assert all(phrase in result["answer"] for phrase in phrases)
+    assert result["mode"] == "local"
+
+
+def test_consulta_eval_mcp_uses_same_source(batch, consultation_database):
+    import asyncio
+    import os
+    import sys
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    database, _ = consultation_database
+
+    async def run():
+        server = StdioServerParameters(command=sys.executable, args=["mcp_server.py"],
+                                       env=dict(os.environ, CASE_DB_PATH=str(database)))
+        async with stdio_client(server) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                tools = await session.list_tools()
+                assert {tool.name for tool in tools.tools} == {"listar_lotes", "consultar_variacoes"}
+                assert all(tool.annotations.readOnlyHint for tool in tools.tools)
+                lots = await session.call_tool("listar_lotes", {})
+                assert lots.structuredContent["result"][0]["id"] == batch["sha256"]
+                result = await session.call_tool("consultar_variacoes", {
+                    "lote_id": batch["sha256"], "pergunta": "CAM-01 couro",
+                })
+                assert not result.isError
+                assert result.structuredContent["items"][0]["price"] == 794000
+
+    asyncio.run(run())
+
+
+def test_consulta_eval_model_falls_back_if_it_invents_a_price(monkeypatch):
+    from consulta import generate_narrative
+
+    monkeypatch.setenv("CASE_ANSWER_MODEL", "test-model")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    result = dict(answer="O preço é R$ 7.940,00.", items=[{"price": 794000}], mode="local")
+
+    def respond(request, **kwargs):
+        sent = json.loads(request.data)
+        assert sent["store"] is False
+        assert "7.940,00" in sent["input"]
+        return BytesIO(json.dumps({"status": "completed", "output": [
+            {"content": [{"type": "output_text", "text": "O preço é R$ 8.500,00."}]},
+        ]}).encode())
+
+    monkeypatch.setattr("consulta.urlopen", respond)
+    assert generate_narrative("Qual é o preço?", result) == result
+
+
+def test_consulta_eval_uses_reviewed_price_and_preserves_unpriced_source(batch, consultation_database, monkeypatch):
+    monkeypatch.delenv("CASE_ANSWER_MODEL", raising=False)
+    _, client = consultation_database
+    url = f"/api/lotes/{batch['sha256']}"
+    item = next(row for row in batch["items"] if (row["code"], row["option"]) == ("IPE-01", "Couro"))
+    assert client.post(f"{url}/revisao/{item['id']}", json={
+        "decision": "Conferido", "author": "Analista", "note": "Preço confirmado", "manual_price": "1.000,00",
+    }).status_code == 200
+    response = client.post(url + "/perguntar", json={"pergunta": "Quanto custa o IPE-01 em couro?"}).json
+    assert response["items"][0]["price"] == 100000
+    assert "Preço manual" in response["answer"] and "PDF trazia sob consulta" in response["answer"]
+
+
+def test_consulta_eval_from_home_uses_original_table_without_overwriting_reviews(batch, consultation_database):
+    _, client = consultation_database
+    latest = client.get("/").text
+    assert 'id="open-agent"' in latest and 'id="run-eval"' in latest
+    url = f"/api/lotes/{batch['sha256']}"
+    flagged = next(row for row in priced(batch) if row["pending"])
+    assert client.post(f"{url}/revisao/{flagged['id']}", json={
+        "author": "Analista", "note": "Preço confirmado", "decision": "Conferido", "manual_price": "13.890,00",
+    }).status_code == 200
+    before = client.get(url).json
+    response = client.post(url + "/avaliar")
+    assert response.status_code == 200
+    result = response.json
+    assert result["passed"] == result["total"] == 6
+    assert result["cases"][3]["actual"] == [138900]
+    assert client.get(url).json == before
+
+
+def test_readable_review_urls_keep_legacy_links_and_distinguish_imports(batch, tmp_path):
+    database = tmp_path / "links.sqlite"
+    create_app(database)
+    with closing(sqlite3.connect(database)) as db, db:
+        for identifier, created in (("hash-a", "2027-01-04"), ("hash-b", "2027-01-05")):
+            document = dict(batch, sha256=identifier, filename=SAMPLE.name)
+            db.execute("INSERT INTO batches VALUES (?, ?, ?, ?)", (identifier, b"", json.dumps(document), created))
+    client = create_app(database).test_client()
+    rows = client.get("/api/lotes").json
+    assert [row["review_url"] for row in rows] == ["/lotes/tabela-27-2/revisao", "/lotes/tabela-27/revisao"]
+    old = client.get("/lotes/hash-a/revisao?filtro=dashboard&item=6")
+    assert old.status_code == 302
+    assert old.location == "/lotes/tabela-27/revisao?filtro=dashboard&item=6"
+    assert 'data-lot-id="hash-a"' in client.get(old.location).text
+    assert 'data-lot-id="hash-b"' in client.get("/lotes/tabela-27-2/revisao").text
+    assert client.delete("/api/lotes/hash-a").status_code == 200
+    assert client.get("/lotes/tabela-27/revisao").status_code == 404
+    assert client.get("/lotes/tabela-27-2/revisao").status_code == 200
+
+
+def test_consulta_eval_followup_keeps_selected_item_and_rejects_unknown_product(batch, consultation_database, monkeypatch):
+    monkeypatch.delenv("CASE_ANSWER_MODEL", raising=False)
+    _, client = consultation_database
+    url = f"/api/lotes/{batch['sha256']}/perguntar"
+    initial = client.post(url, json={"pergunta": "Quanto custa ALE-65 Freijó em 31/01/2027?"}).json
+    assert initial["items"][0]["price"] == 139000
+    context_id = initial["items"][0]["id"]
+    followup = client.post(url, json={"pergunta": "E em 01/02/2027?", "contexto": context_id}).json
+    assert followup["items"][0]["id"] == context_id
+    assert followup["items"][0]["price"] == 165000
+    outside = client.post(url, json={"pergunta": "E a Cadeira Inexistente?", "contexto": context_id}).json
+    assert outside["items"] == []
+    assert client.post("/api/lotes/inexistente/perguntar",
+                       json={"pergunta": "E em 01/02/2027?", "contexto": context_id}).status_code == 404

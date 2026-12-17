@@ -6,10 +6,12 @@ from io import BytesIO
 from pathlib import Path
 import sqlite3
 from threading import Lock
+from urllib.parse import urlencode
 
-from flask import Flask, abort, jsonify, render_template, request, send_file
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 from pdfplumber.utils.exceptions import PdfminerException
 
+from consulta import DEFAULT_DB, consult, evaluate_questions, generate_narrative
 from engine import (SAMPLE, extract, highlighted_excerpt, manual_price_cents, page_image, priced,
                     quality_summary, recover_source_locations, revision_changes, variation_key, workbook)
 
@@ -17,7 +19,7 @@ from engine import (SAMPLE, extract, highlighted_excerpt, manual_price_cents, pa
 def create_app(database=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
-    path = Path(database or (Path(__file__).parent / "data" / "lotes.sqlite"))
+    path = Path(database or DEFAULT_DB)
     path.parent.mkdir(parents=True, exist_ok=True)
     ocr_lock = Lock()
 
@@ -25,6 +27,18 @@ def create_app(database=None):
         db = sqlite3.connect(path)
         db.row_factory = sqlite3.Row
         return closing(db)
+
+    def allocate_slug(db, identifier, table):
+        existing = db.execute("SELECT slug FROM lot_links WHERE batch=?", (identifier,)).fetchone()
+        if existing:
+            return existing["slug"]
+        base = f"tabela-{table}"
+        slug = base
+        suffix = 2
+        while not db.execute("INSERT OR IGNORE INTO lot_links VALUES (?, ?)", (identifier, slug)).rowcount:
+            slug = f"{base}-{suffix}"
+            suffix += 1
+        return slug
 
     with connect() as db, db:
         db.executescript("""
@@ -36,14 +50,28 @@ def create_app(database=None):
                 note TEXT NOT NULL, author TEXT NOT NULL, at TEXT NOT NULL, manual_price INTEGER
             );
             CREATE INDEX IF NOT EXISTS reviews_by_batch ON reviews(batch, item);
+            CREATE TABLE IF NOT EXISTS lot_links (batch TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE);
         """)
         db.execute("BEGIN IMMEDIATE")
         if "manual_price" not in {column["name"] for column in db.execute("PRAGMA table_info(reviews)")}:
             db.execute("ALTER TABLE reviews ADD COLUMN manual_price INTEGER")
+        existing = db.execute("""
+            SELECT b.id, b.payload FROM batches b LEFT JOIN lot_links l ON l.batch=b.id
+            WHERE l.slug IS NULL ORDER BY b.created, b.rowid
+        """).fetchall()
+        for record in existing:
+            batch = json.loads(record["payload"])
+            if "table" in batch:
+                allocate_slug(db, record["id"], batch["table"])
+
+    def review_link(record):
+        return url_for("review_page", identifier=record["slug"] or record["id"])
 
     def load_batch(identifier):
         with connect() as db:
-            row = db.execute("SELECT * FROM batches WHERE id=?", (identifier,)).fetchone()
+            row = db.execute("""
+                SELECT b.*, l.slug FROM batches b LEFT JOIN lot_links l ON l.batch=b.id WHERE b.id=?
+            """, (identifier,)).fetchone()
             if row is None:
                 abort(404, "Importação não encontrada.")
             decisions = [dict(event) for event in db.execute(
@@ -54,6 +82,7 @@ def create_app(database=None):
                       for event in decisions}
         batch = json.loads(row["payload"])
         batch["imported_at"] = row["created"]
+        batch["review_url"] = review_link(row)
         return batch, row["raw"], review, decisions
 
     def requested_date():
@@ -91,11 +120,18 @@ def create_app(database=None):
     @app.get("/lotes/<identifier>/revisao")
     def review_page(identifier):
         with connect() as db:
-            record = db.execute("SELECT payload FROM batches WHERE id=?", (identifier,)).fetchone()
+            record = db.execute("""
+                SELECT b.id, b.payload, l.slug FROM batches b LEFT JOIN lot_links l ON l.batch=b.id
+                WHERE l.slug=? OR b.id=?
+            """, (identifier, identifier)).fetchone()
         if record is None:
             abort(404, "Importação não encontrada.")
+        if record["slug"] and record["slug"] != identifier:
+            query = urlencode(list(request.args.items(multi=True)))
+            return redirect(review_link(record) + ("?" + query if query else ""))
         batch = json.loads(record["payload"])
-        return render_template("index.html", view="review", lot_id=identifier, table=batch["table"])
+        return render_template("index.html", view="review", lot_id=record["id"],
+                               lot_slug=identifier, table=batch["table"])
 
     @app.get("/healthz")
     def health():
@@ -106,7 +142,10 @@ def create_app(database=None):
     @app.get("/api/lotes")
     def history():
         with connect() as db:
-            records = db.execute("SELECT id, payload, created FROM batches ORDER BY created DESC").fetchall()
+            records = db.execute("""
+                SELECT b.id, b.payload, b.created, l.slug FROM batches b LEFT JOIN lot_links l ON l.batch=b.id
+                ORDER BY b.created DESC, b.rowid DESC
+            """).fetchall()
             latest_reviews = db.execute("""
                 SELECT r.* FROM reviews r
                 JOIN (SELECT MAX(rowid) AS id FROM reviews GROUP BY batch, item) latest
@@ -132,6 +171,7 @@ def create_app(database=None):
                 status = "complete"
             result.append(dict(id=record["id"], supplier=batch["supplier"], table=batch["table"],
                                filename=batch["filename"], created=record["created"],
+                               review_url=review_link(record),
                                start=batch["start"], total=len(items),
                                pending=pending, missing_prices=missing_prices, status=status,
                                reviewed=sum(not item["pending"] and item["review"].get("decision") == "Conferido"
@@ -144,7 +184,7 @@ def create_app(database=None):
         with connect() as db:
             db.execute("BEGIN")
             records = db.execute("""
-                SELECT b.id, b.payload, b.created FROM batches b
+                SELECT b.id, b.payload, b.created, l.slug FROM batches b LEFT JOIN lot_links l ON l.batch=b.id
                 WHERE EXISTS (SELECT 1 FROM reviews r WHERE r.batch = b.id)
                 ORDER BY b.created DESC, b.rowid DESC
             """).fetchall()
@@ -158,7 +198,7 @@ def create_app(database=None):
             if changes:
                 result.append(dict(sha256=record["id"], table=batch["table"], supplier=batch["supplier"],
                                    start=batch["start"], filename=batch["filename"],
-                                   imported_at=record["created"], changes=changes))
+                                   imported_at=record["created"], review_url=review_link(record), changes=changes))
         return jsonify(result)
 
     @app.post("/api/lotes")
@@ -182,7 +222,8 @@ def create_app(database=None):
             db.execute("INSERT OR IGNORE INTO batches VALUES (?, ?, ?, ?)",
                        (batch["sha256"], raw, json.dumps(batch, ensure_ascii=False),
                         datetime.now(timezone.utc).isoformat(timespec="seconds")))
-        return jsonify(id=batch["sha256"]), 201
+            slug = allocate_slug(db, batch["sha256"], batch["table"])
+        return jsonify(id=batch["sha256"], review_url=url_for("review_page", identifier=slug)), 201
 
     @app.get("/api/lotes/<identifier>")
     def detail(identifier):
@@ -190,6 +231,28 @@ def create_app(database=None):
         rows = priced(batch, requested_date(), review)
         return jsonify(dict(batch, items=rows, quality=quality_summary(batch, rows, decisions),
                             changes=revision_changes(batch, decisions)))
+
+    @app.post("/api/lotes/<identifier>/perguntar")
+    def ask_table(identifier):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            abort(400, "Informe a pergunta em formato JSON.")
+        question = data.get("pergunta")
+        try:
+            result = consult(path, identifier, question, data.get("data"), data.get("contexto"))
+        except LookupError as error:
+            abort(404, str(error))
+        except ValueError as error:
+            abort(400, str(error))
+        return jsonify(generate_narrative(question, result))
+
+    @app.post("/api/lotes/<identifier>/avaliar")
+    def evaluate_table(identifier):
+        batch, _, _, _ = load_batch(identifier)
+        try:
+            return jsonify(evaluate_questions(batch))
+        except ValueError as error:
+            abort(400, str(error))
 
     @app.delete("/api/lotes/<identifier>")
     def delete_batch(identifier):

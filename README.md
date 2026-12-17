@@ -40,7 +40,7 @@ Abra <http://127.0.0.1:8000> e selecione **Nova importação** para enviar o PDF
 
 ## Roteiro de demonstração
 
-As telas têm endereços próprios. `/` abre a central, `/importacoes` abre o histórico e `/importacoes/nova` abre o envio de PDF. Cada lote fica em `/lotes/<id>/revisao`. O endereço da revisão preserva o item selecionado, o filtro e a data quando definidos. O link funciona em outro navegador que acesse a mesma instância e tenha o lote salvo.
+As telas têm endereços próprios. `/` abre a central, `/importacoes` abre o histórico e `/importacoes/nova` abre o envio de PDF. A revisão usa um endereço como `/lotes/tabela-27/revisao`, com sufixo para outras importações com o mesmo número. Os links antigos continuam funcionando. O endereço preserva o item selecionado, o filtro e a data quando definidos e pode ser aberto em outro navegador que acesse a mesma instância.
 
 1. Na central de importações, clique em **Continuar revisão** para abrir o último lote. A primeira pendência, quando houver, aparece no painel lateral. Consulte a página 2 do PDF do case e registre a decisão sobre a Grade 2 do Sofá Jatobá.
 2. Pesquise **CAM-01** e abra **Couro**. Compare os dois recortes destacados no PDF, um da tabela original na página 2 e outro da errata na página 4. Use **Abrir PDF** para consultar a página completa.
@@ -63,6 +63,26 @@ O painel **Qualidade do lote** e a aba **Controle** do Excel mostram páginas li
 O link **Dashboard**, no cabeçalho da revisão, mostra soma, média, menor e maior preço aplicável na data selecionada. As barras verticais comparam os oito produtos com maior soma de preços ou maior quantidade de variações, conforme o modo escolhido. A tabela abaixo mostra os totais de todos os produtos. A soma considera uma vez o preço aplicável de cada variação, sem quantidade de compra. No gráfico de pizza, uma variação pendente aparece apenas em **Para revisar**, ainda que esteja sem preço.
 
 Na tela de revisão, **Alterações** mostra cada edição salva no lote, com o responsável, o horário e os campos antes e depois. Pelo histórico de importações, acesse **Histórico de alterações** para consultar todos os lotes que têm registros. As duas telas agrupam os registros por tabela e, dentro dela, por produto. Os grupos começam fechados. A planilha exportada inclui a aba **Alterações** com os registros do lote selecionado. O histórico de preço usa a vigência inicial da tabela como referência, preservando a comparação ao mudar a data do pedido.
+
+## Consulta com evidências, MCP e avaliações
+
+Na página inicial, clique em **Agente IA** para conversar sobre o último lote importado ou selecionar outro lote disponível. Cada lote tem sua própria conversa enquanto a página estiver aberta. A seção **Avaliação da consulta** roda os casos da Tabela 27. No **Dashboard**, o chat consulta o lote aberto. Informe o nome completo ou o código e, se necessário, a variação. Depois de uma consulta que identifique uma única variação, é possível continuar com **E em 01/02/2027?**. Datas na pergunta têm precedência sobre a data selecionada.
+
+A consulta recupera os registros do lote no SQLite, aplica as mesmas regras usadas na planilha e devolve o preço e os links para as páginas e os destaques do PDF. Por padrão, a resposta é montada localmente. Para habilitar geração com um modelo, configure `CASE_ANSWER_MODEL` e `OPENAI_API_KEY` no ambiente ou no arquivo local `.env` e execute `make init`. Essa opção envia a pergunta e os fatos recuperados à API da OpenAI. Se ela falhar, a resposta local continua disponível. [Guia da API da OpenAI](https://developers.openai.com/api/docs/quickstart)
+
+### Cliente MCP
+
+Com o app rodando, configure seu cliente para iniciar este comando na raiz do projeto e usar o transporte por entrada e saída padrão.
+
+```text
+docker compose exec -T app python mcp_server.py
+```
+
+As ferramentas de leitura são `listar_lotes`, para obter o identificador, e `consultar_variacoes`, que recebe `lote_id`, `pergunta` e uma `data` opcional no formato AAAA-MM-DD. Os links dos resultados são relativos à origem do aplicativo, normalmente `http://127.0.0.1:8000`. [Documentação do MCP Python SDK](https://py.sdk.modelcontextprotocol.io/v1/)
+
+### Evals
+
+**Executar avaliação**, no painel inicial do agente, roda seis perguntas sobre os dados originais da Tabela 27 e mostra o resultado de cada caso. Suas revisões ficam preservadas. No terminal, `make eval` inclui também testes de integração MCP e outros cenários, com o PDF original em `entrada/` e um banco temporário.
 
 ## Implementação e escopo
 
