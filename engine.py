@@ -1,4 +1,5 @@
 """Extraction and commercial validation for the layouts in table 27."""
+import os
 import re
 from contextlib import closing
 from datetime import date, datetime
@@ -21,7 +22,8 @@ MONEY = r"\d{1,3}(?:\.\d{3})+(?:,\d{2})?|\d+,\d{2}"
 PRICE = rf"(?:{MONEY}|sob consulta|[—–-])"
 DAY = r"\d{2}/\d{2}/\d{4}"
 GRADES = ["Grade 1", "Grade 2", "Grade 3", "Grade 4", "Couro"]
-SAMPLE = Path(__file__).with_name("Case_IA_Tabela_de_Precos_Exemplo.pdf")
+SAMPLE_NAME = "Case_IA_Tabela_de_Precos_Exemplo.pdf"
+SAMPLE = Path(os.environ.get("CASE_SAMPLE_PDF", Path(__file__).with_name(SAMPLE_NAME)))
 
 
 def br_date(value):

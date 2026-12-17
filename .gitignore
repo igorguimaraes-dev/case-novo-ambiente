@@ -7,3 +7,5 @@ entrega/precos.xlsx
 entrega/case.pdf
 entrega/demo-conferencia.png
 entrega/*-envio.zip
+entrada/*
+!entrada/.gitkeep

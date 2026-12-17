@@ -21,7 +21,7 @@
       <p class="muted">Importe a tabela do fornecedor para conferir as variações e exportar os preços.</p>
       <div class="actions">
         <button class="primary" id="landing-upload">Importar PDF</button>
-        <button id="example">Usar PDF do case</button>
+        <button id="example" {% if not has_sample %}hidden{% endif %}>Usar PDF do case</button>
       </div>
       <div id="records"></div>
     </section>

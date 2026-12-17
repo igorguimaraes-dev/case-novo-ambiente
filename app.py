@@ -65,7 +65,13 @@ def create_app(database=None):
 
     @app.get("/")
     def index():
-        return render_template("index.html")
+        return render_template("index.html", has_sample=SAMPLE.is_file())
+
+    @app.get("/healthz")
+    def health():
+        with connect() as db:
+            db.execute("SELECT 1 FROM batches LIMIT 1").fetchone()
+        return jsonify(status="ok")
 
     @app.get("/api/lotes")
     def history():

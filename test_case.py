@@ -6,15 +6,14 @@ from pathlib import Path
 import pytest
 from openpyxl import load_workbook
 
-from engine import extract, priced, workbook
-
-
-PDF = Path("Case_IA_Tabela_de_Precos_Exemplo.pdf")
+from engine import SAMPLE, extract, priced, workbook
 
 
 @pytest.fixture(scope="module")
 def batch():
-    return extract(PDF.read_bytes())
+    if not SAMPLE.is_file():
+        pytest.fail("Forneça o PDF original na pasta indicada no README.", pytrace=False)
+    return extract(SAMPLE.read_bytes())
 
 
 def test_document_coverage(batch):

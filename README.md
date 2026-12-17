@@ -2,7 +2,31 @@
 
 Protótipo local que lê o PDF do case, aplica condições comerciais explícitas e gera um Excel rastreável. A interface permite consultar a fonte e registrar a decisão do analista.
 
-## Executar no Windows
+## Iniciar com Docker e Make
+
+Você precisa de Docker com Compose v2, GNU Make e acesso ao repositório no GitHub. No Windows, abra o Docker Desktop no modo de contêineres Linux.
+
+```bash
+git clone https://github.com/igorguimaraes-dev/case-novo-ambiente.git
+cd case-novo-ambiente
+make init
+```
+
+Abra <http://127.0.0.1:8000> e use **Nova importação** para selecionar o PDF do case. Para habilitar **Usar PDF do case** e executar os testes, coloque o arquivo original em `entrada/Case_IA_Tabela_de_Precos_Exemplo.pdf`. Se a interface já estiver aberta, recarregue a página. O Compose monta `entrada/` em modo somente leitura. Os arquivos ali ficam fora do Git e da imagem.
+
+| Comando | Ação |
+|---|---|
+| `make init` ou `make up` | Constrói a imagem, inicia o serviço e aguarda a verificação de saúde |
+| `make status` | Mostra o estado do contêiner |
+| `make logs` | Acompanha os logs do aplicativo |
+| `make test` | Executa os testes com o PDF original em `entrada/` |
+| `make down` | Encerra o serviço e preserva o volume SQLite |
+
+Sem GNU Make, use `docker compose up --build --detach --wait` para iniciar e `docker compose down` para encerrar. Se a porta 8000 estiver ocupada, no PowerShell, use `$env:PORT = '8001'` antes de executar `make init` e abra <http://127.0.0.1:8001>.
+
+O Compose disponibiliza a interface apenas no computador local. O volume nomeado `lotes` guarda as importações e revisões entre reinicializações.
+
+## Executar diretamente no Windows
 
 Com Python 3.12, execute na pasta do projeto.
 
@@ -12,14 +36,16 @@ python -m venv .venv
 .\.venv\Scripts\python.exe app.py
 ```
 
-Abra http://127.0.0.1:8000 e selecione **Nova importação** para enviar o PDF recebido no case. Se salvar o arquivo original como `Case_IA_Tabela_de_Precos_Exemplo.pdf` na raiz, também pode usar **Usar PDF do case**. O PDF do e-mail é fornecido localmente e também é necessário para executar os testes. Mantenha o servidor aberto durante a demonstração.
+Abra <http://127.0.0.1:8000> e selecione **Nova importação** para enviar o PDF recebido no case. Na execução direta, salve o arquivo original na raiz do projeto para usar o botão de exemplo e executar os testes. Mantenha o servidor aberto durante a demonstração.
+
+## Roteiro de demonstração
 
 1. Use **Para revisar** e abra a Grade 2 do Sofá Jatobá. Consulte a página 2 do PDF e registre a pendência, com responsável e observação.
 2. Pesquise **CAM-01** e abra **Couro**. Compare o preço impresso com a errata da página 4.
 3. Pesquise **ALE-65** e altere a data do pedido de 31/01/2027 para 01/02/2027 para ver o fim da promoção.
 4. Exporte a prévia em Excel. Volte a **Importações** para reabrir o lote e consultar as decisões registradas.
 
-As revisões são mantidas localmente em `data/lotes.sqlite`. Reimportar o mesmo conteúdo reutiliza o lote identificado pelo hash.
+O aplicativo guarda as revisões em SQLite. Reimportar o mesmo conteúdo reutiliza o lote identificado pelo hash.
 
 ## Gerar a planilha pela linha de comando
 

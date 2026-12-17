@@ -10,7 +10,7 @@
 
 **Tecnologias propostas** — Python 3.12, pdfplumber, pypdfium2, RapidOCR com ONNX Runtime local, Decimal, openpyxl e pytest. Apresentação em PowerPoint com cópia em PDF. Validar a instalação do OCR no primeiro dia.
 
-**Referências** — E-mail “Case prático - Analista de IA e Automação de Processos | Novo Ambiente” e [PDF fornecido](../../../Case_IA_Tabela_de_Precos_Exemplo.pdf). Para execução assistida após aprovação, usar `superpowers:executing-plans` ou `superpowers:subagent-driven-development` e acompanhar as tarefas pelas caixas abaixo.
+**Referências** — E-mail “Case prático - Analista de IA e Automação de Processos | Novo Ambiente” e arquivo `Case_IA_Tabela_de_Precos_Exemplo.pdf`, fornecido separadamente. Consulte o [README](../../../README.md) para iniciar a aplicação com Docker.
 
 ## 1. Compromissos da entrega
 

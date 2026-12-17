@@ -1,6 +1,6 @@
 # Novo Ambiente | Requisitos e arquitetura de software
 
-[Voltar ao planejamento](2026-12-17-case-novo-ambiente.md) · [Consultar o PDF](../../../Case_IA_Tabela_de_Precos_Exemplo.pdf)
+[Voltar ao planejamento](2026-12-17-case-novo-ambiente.md) · [Instruções de inicialização](../../../README.md)
 
 **Proposta para revisão.** O e-mail pede uma planilha com produto, variação e preço. O PDF mostra que, para determinar esse preço, precisamos responder a três perguntas. Qual é a variação exata? Qual condição vale na data do pedido? Existe evidência suficiente para usar o valor?
 
