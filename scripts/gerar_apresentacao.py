@@ -89,7 +89,7 @@ def build():
     base(pdf, 5, "Demonstração da conferência",
          "Percurso no aplicativo com o PDF do case e a data inicial da Tabela 27.", "9–14 min · Demonstração")
     rows(pdf, [("Usar PDF do case", "Importar a Tabela 27 e abrir a revisão com as 104 variações."),
-               ("Para revisar", "Abrir JAT-02, Grade 2. Conferir R$ 1.389,00 na página 2 e registrar a decisão humana."),
+               ("Fila de conferência", "Na página inicial, abrir a pendência do JAT-02, Grade 2. Conferir R$ 1.389,00 na página 2 e registrar a decisão."),
                ("Evidência e histórico", "Comparar o valor original com a errata de CAM-01 e abrir Alterações para ver o antes e o depois."),
                ("Exportar Excel", "Mostrar as abas Preços, Revisão, Controle e Alterações. O app sinaliza a prévia quando há pendências.")])
     pdf.showPage()

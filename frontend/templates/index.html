@@ -55,6 +55,17 @@
         </dl>
         <a class="button primary" id="resume-lot">Continuar revisão →</a>
       </section>
+      <section id="review-queue" class="review-queue" aria-labelledby="review-queue-title" hidden>
+        <header>
+          <h2 id="review-queue-title">Fila de conferência</h2>
+          <a class="text-button" id="review-queue-all" href="#" aria-label="Ver todas as exceções">Ver todas →</a>
+        </header>
+        <ul id="review-queue-items"></ul>
+        <div id="review-queue-complete" class="review-queue-complete" hidden>
+          <p>O último lote está concluído.</p>
+          <a class="button" id="review-queue-export" download>Exportar Excel</a>
+        </div>
+      </section>
       <a class="button history-link" href="{{ url_for('imports_page') }}">Ver histórico de importações →</a>
     </section>
     {% elif view == "history" %}
@@ -108,6 +119,7 @@
       <div class="toolbar" id="review-toolbar" hidden>
         <div class="filters" aria-label="Filtrar por situação">
           <button data-filter="all" aria-pressed="true">Todos <span></span></button>
+          <button data-filter="exceptions" aria-pressed="false" hidden>Exceções <span></span></button>
           <button data-filter="pending" aria-pressed="false">Para revisar <span></span></button>
           <button data-filter="empty" aria-pressed="false">Sem preço <span></span></button>
           <button data-filter="audit" aria-pressed="false">Alterações <span></span></button>

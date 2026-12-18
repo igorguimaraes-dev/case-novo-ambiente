@@ -25,8 +25,16 @@ sequenceDiagram
     API-->>Web: Abrir revisão da tabela
     Web-->>Analista: Mostrar preços, exceções e acesso à fonte
 
+    opt Retorno à página inicial
+        Analista->>Web: Abrir a Central de Preços
+        Web->>API: Consultar importações
+        API->>DB: Ler lotes e revisões atuais
+        API-->>Web: Resumo e até três exceções por lote
+        Web-->>Analista: Exibir as exceções do último lote ou oferecer o Excel se concluído
+    end
+
     opt Variação que precisa de conferência
-        Analista->>Web: Abrir item e conferir a evidência
+        Analista->>Web: Abrir item pela fila ou pela revisão
         Web->>API: Solicitar PDF ou recorte
         API->>DB: Ler a fonte original
         API-->>Web: Retornar PDF ou recorte

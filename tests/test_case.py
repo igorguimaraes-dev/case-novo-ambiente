@@ -149,6 +149,21 @@ def test_lot_status_counters(batch, tmp_path, status, resolve_alerts, fill_price
     record = client.get("/api/lotes").json[0]
     assert (record["status"], record["pending"], record["missing_prices"]) == (status, pending, missing_prices)
     assert record["total"] == 104
+    queue = record["review_queue"]
+    assert len(queue) == min(3, pending + missing_prices)
+    if pending:
+        assert (queue[0]["code"], queue[0]["pending"], queue[0]["reason"]) == ("JAT-02", True, "Preço abaixo da Grade 1")
+        assert all(not item["pending"] for item in queue[1:])
+
+
+def test_review_queue_does_not_repeat_a_pending_variation_without_price(batch, consultation_database):
+    _, client = consultation_database
+    item = next(row for row in priced(batch) if row["price"] is None)
+    decision = dict(decision="Pendente", author="Analista", note="Aguardando preço do fornecedor")
+    assert client.post(f"/api/lotes/{batch['sha256']}/revisao/{item['id']}", json=decision).status_code == 200
+    queue = client.get("/api/lotes").json[0]["review_queue"]
+    assert [entry["pending"] for entry in queue] == [True, True, False]
+    assert [entry["id"] for entry in queue].count(item["id"]) == 1
 
 
 def test_delete_lot_removes_only_its_pdf_and_reviews(tmp_path):
@@ -310,7 +325,7 @@ def consultation_database(batch, tmp_path):
     app = create_app(database)
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("INSERT INTO batches VALUES (?, ?, ?, ?)",
-                   (batch["sha256"], SAMPLE.read_bytes(), json.dumps(batch), "2027-01-04"))
+                   (batch["sha256"], SAMPLE.read_bytes(), json.dumps(dict(batch, filename=SAMPLE.name)), "2027-01-04"))
     return database, app.test_client()
 
 

@@ -16,9 +16,9 @@ A importação guarda o PDF original, o conteúdo extraído e o hash do arquivo.
 ## IA e conferência na experiência do app
 
 1. **Importação.** O OCR reconhece texto nas páginas sem camada textual utilizável. O leitor reconstrói as variações e o motor de regras calcula o preço aplicável. Uma página incompatível ou sem evidência pode deixar o lote incompleto.
-2. **Revisão.** A aba **Para revisar** destaca anomalias e **Sem preço** reúne valores ausentes. A revisão mostra a página, o trecho e, quando aplicável, a regra comercial. O analista registra responsável, observação e decisão. O preço manual passa a valer após **Marcar conferido**.
+2. **Revisão.** Na página inicial, a **Fila de conferência** usa o estado atual do último lote e destaca até três variações, priorizando pendências sobre os demais itens sem preço. A fila abre diretamente a variação na revisão, e **Ver todas** mostra as duas categorias sem repetir itens. A revisão apresenta a página, o trecho e, quando aplicável, a regra comercial. O analista registra responsável, observação e decisão. O preço manual passa a valer após **Marcar conferido**.
 3. **Consulta.** O Agente IA usa o contexto do lote selecionado e o menu de perguntas. A geração pode enviar trechos recuperados e contexto recente ao OpenRouter. Em caso de indisponibilidade, as opções do menu recuperam os dados do lote diretamente.
-4. **Exportação.** O Excel contém preços e estado da revisão, evidências, controle da extração e histórico. A interface distingue prévia quando há pendências ou problemas. A publicação em ERP é uma etapa futura de integração.
+4. **Exportação.** O Excel contém preços e estado da revisão, evidências, controle da extração e histórico. A interface distingue prévia quando há pendências ou problemas. Com o último lote concluído, a página inicial oferece o download na fila. A publicação em ERP é uma etapa futura de integração.
 
 ## Evidências no PDF do case
 

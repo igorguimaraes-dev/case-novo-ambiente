@@ -55,7 +55,7 @@ const matches = (terms, value) => {
 };
 const importDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const auditDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
-const URL_FILTERS = { pending: "pendentes", empty: "sem-preco", audit: "alteracoes", dashboard: "dashboard" };
+const URL_FILTERS = { pending: "pendentes", empty: "sem-preco", exceptions: "excecoes", audit: "alteracoes", dashboard: "dashboard" };
 const AUDIT_GROUPS = ".audit-batch, .audit-group";
 
 const LOT_STATUS = {
@@ -141,10 +141,36 @@ function initDelete(onDeleted) {
   };
 }
 
+function renderReviewQueue(latest) {
+  const queue = $("review-queue");
+  const items = latest?.review_queue ?? [];
+  const complete = latest?.status === "complete";
+  queue.hidden = !items.length && !complete;
+  const list = $("review-queue-items");
+  const seeAll = $("review-queue-all");
+  list.hidden = seeAll.hidden = !items.length;
+  $("review-queue-complete").hidden = !complete;
+  if (complete) $("review-queue-export").href = "/api/lotes/" + encodeURIComponent(latest.id) + "/excel";
+  if (items.length) seeAll.href = latest.review_url + "?filtro=" + URL_FILTERS.exceptions;
+  list.replaceChildren(...items.map((item) => {
+    const row = node("li");
+    const title = node("div");
+    title.append(node("strong", item.product), node("p", item.code + " · " + item.variation, "muted"));
+    const reason = node("span", item.reason, "status-badge " + (item.pending ? "danger" : "warning"));
+    const link = node("a", item.pending ? "Conferir item →" : "Abrir variação →", "button open-record");
+    const query = new URLSearchParams({ filtro: URL_FILTERS[item.pending ? "pending" : "empty"], item: item.id });
+    link.href = latest.review_url + "?" + query;
+    link.setAttribute("aria-label", link.textContent + " " + item.product + " " + item.variation);
+    row.append(title, reason, link);
+    return row;
+  }));
+}
+
 async function loadImports() {
   records = await request("/api/lotes");
   const latest = records[0];
   if ($("latest-lot")) {
+    renderReviewQueue(latest);
     $("latest-lot").hidden = !latest;
     if (latest) {
       const status = LOT_STATUS[latest.status];
@@ -224,8 +250,10 @@ function render(revealSelection = false, forceInspector = false) {
   const showDashboard = filter === "dashboard";
   const auditAlreadyOpen = !$("audit-view").hidden;
   const counts = { all: lot.items.length, pending: lot.items.filter((i) => i.pending).length,
-    empty: lot.items.filter((i) => i.price == null).length, audit: lot.changes.length };
+    empty: lot.items.filter((i) => i.price == null).length,
+    exceptions: lot.items.filter((i) => i.pending || i.price == null).length, audit: lot.changes.length };
   for (const button of document.querySelectorAll("[data-filter]")) {
+    if (button.dataset.filter === "exceptions") button.hidden = filter !== "exceptions";
     button.setAttribute("aria-pressed", String(button.dataset.filter === filter));
     const count = button.querySelector("span");
     if (count) count.textContent = counts[button.dataset.filter];
@@ -258,7 +286,8 @@ function render(revealSelection = false, forceInspector = false) {
     return;
   }
   const filtered = lot.items.filter((row) =>
-    (filter === "all" || (filter === "pending" && row.pending) || (filter === "empty" && row.price == null))
+    (filter === "all" || (filter === "pending" && row.pending) || (filter === "empty" && row.price == null)
+      || (filter === "exceptions" && (row.pending || row.price == null)))
     && matches(search, row.code + " " + row.product + " " + row.variation));
   if (revealSelection) {
     const index = filtered.findIndex((row) => row.id === selected);

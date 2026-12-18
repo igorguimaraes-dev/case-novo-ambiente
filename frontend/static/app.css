@@ -222,6 +222,20 @@ summary { cursor: pointer; }
 .latest > div:first-child { flex: 1 1 285px; }
 .latest h2 { font-family: Tajawal, Lato, sans-serif; font-size: 18px; }
 .latest p.muted { margin-top: 3px; font-size: 12px; }
+.review-queue { margin-top: 20px; border: 1px solid var(--line); border-radius: 10px; }
+.review-queue header, .review-queue-complete { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 18px; }
+.review-queue header .text-button { color: var(--accent); }
+.review-queue ul { padding: 0; margin: 0; list-style: none; }
+.review-queue li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, 32%) auto; gap: 12px; align-items: center; border-top: 1px solid var(--line); padding: 11px 18px; }
+.review-queue li .muted { margin-top: 2px; font-size: 12px; }
+.review-queue .status-badge { justify-self: start; white-space: normal; }
+.review-queue-complete { border-top: 1px solid var(--line); }
+.review-queue-complete p { margin: 0; }
+@media (max-width: 600px) {
+  .review-queue li { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; }
+  .review-queue li .status-badge { grid-column: 1; }
+  .review-queue li .open-record { grid-column: 2; grid-row: 1 / span 2; }
+}
 .lot-metrics, .price-comparison { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
 .lot-metrics div, .price-comparison div { background: #f5f5f5; padding: 9px 13px; border-radius: 7px; }
 dt { color: var(--muted); font-size: 11px; }

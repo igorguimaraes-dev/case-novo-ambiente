@@ -166,8 +166,10 @@ def create_app(database=None):
         for record in records:
             batch = json.loads(record["payload"])
             items = priced(batch, reviews=reviews.get(record["id"]))
-            pending = sum(item["pending"] for item in items)
-            missing_prices = sum(item["price"] is None for item in items)
+            pending_items = [item for item in items if item["pending"]]
+            missing_items = [item for item in items if item["price"] is None]
+            pending, missing_prices = len(pending_items), len(missing_items)
+            review_queue = pending_items + [item for item in missing_items if not item["pending"]]
             incomplete = bool(batch["issues"]) or not items
             if incomplete:
                 status = "incomplete"
@@ -182,6 +184,11 @@ def create_app(database=None):
                                review_url=review_link(record),
                                start=batch["start"], total=len(items),
                                pending=pending, missing_prices=missing_prices, status=status,
+                               review_queue=[dict(id=item["id"], code=item["code"], product=item["product"],
+                                                  variation=item["variation"], pending=item["pending"],
+                                                  reason=(item["alert"] or "Conferência pendente") if item["pending"]
+                                                  else item["commercial"])
+                                             for item in review_queue[:3]],
                                reviewed=sum(not item["pending"] and item["review"].get("decision") == "Conferido"
                                             for item in items),
                                incomplete=incomplete))

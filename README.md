@@ -28,9 +28,9 @@ Sem GNU Make, use `docker compose up --build --detach --wait --remove-orphans` e
 ## Demonstrar o fluxo
 
 1. Clique em **Usar PDF do case**. O protótipo importa as **104 variações**, incluindo **7 recuperadas por OCR** na página 5.
-2. Abra **Para revisar** e selecione **JAT-02 · Grade 2**. O aplicativo sinaliza o preço de **R$ 1.389,00** abaixo da Grade 1 e mostra a fonte na página 2. O analista registra a pendência ou confirma um valor com responsável e observação.
+2. Na página inicial, a **Fila de conferência** mostra até três exceções do último lote, com prioridade para pendências. Cada ação abre a variação correspondente, e **Ver todas** reúne as pendências e os itens sem preço em uma única lista. Abra **JAT-02 · Grade 2**. O aplicativo sinaliza o preço de **R$ 1.389,00** abaixo da Grade 1 e mostra a fonte na página 2. O analista registra a pendência ou confirma um valor com responsável e observação.
 3. Pesquise **CAM-01 · Couro** e compare o preço impresso de **R$ 7.490,00** com o corrigido para **R$ 7.940,00** pela errata na página 4.
-4. Abra **Alterações** para conferir o antes e o depois. Exporte o Excel com as abas **Preços**, **Revisão**, **Controle** e **Alterações**. O botão sinaliza a exportação como prévia quando há pendências ou problemas de extração.
+4. Abra **Alterações** para conferir o antes e o depois. Exporte o Excel com as abas **Preços**, **Revisão**, **Controle** e **Alterações**. O botão sinaliza a exportação como prévia quando há pendências ou problemas de extração. Ao concluir o lote, a fila da página inicial também oferece **Exportar Excel**.
 5. No **Agente IA**, selecione uma pergunta, como **Variações** ou **Frete**. O RAG busca somente no lote selecionado e a resposta traz acesso à fonte. Se o provedor estiver indisponível, as perguntas do menu podem ser respondidas com os dados recuperados do lote.
 
 ## Executar com Python no Windows
