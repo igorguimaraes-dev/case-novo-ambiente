@@ -990,8 +990,6 @@ function initAgent() {
 }
 
 function initReview() {
-  const chat = initTableAssistant($("dashboard-view").querySelector(".table-assistant"),
-    () => lot && { id: lot.sha256, date: $("date").value });
   const remove = $("delete-current-lot");
   remove.onclick = () => openDelete({ id: lot.sha256, supplier: lot.supplier, table: lot.table });
   initDelete(() => location.assign(remove.dataset.returnUrl));
@@ -1002,7 +1000,6 @@ function initReview() {
     page = 0;
     saveReviewUrl(true);
     render();
-    chat.refresh();
   };
   $("product-chart-mode").onchange = () => renderProductChart(lot.items);
   $("dashboard-audit").onclick = () => {
@@ -1024,9 +1021,7 @@ function initReview() {
   document.querySelectorAll("[data-filter]").forEach((button) => {
     button.onclick = () => { filter = button.dataset.filter; page = 0; saveReviewUrl(true); render(); };
   });
-  const openReview = () => loadReview().then(() => {
-    if (filter === "dashboard") chat.refresh();
-  }).catch(showError);
+  const openReview = () => loadReview().catch(showError);
   window.addEventListener("popstate", openReview);
   openReview();
 }
