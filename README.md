@@ -2,6 +2,25 @@
 
 Protótipo do case de Analista de IA e Automação de Processos. Importa a Tabela 27 em PDF, recupera produtos, variações e preços, direciona exceções à conferência humana e exporta um Excel rastreável.
 
+## Demonstração em vídeo
+
+[Assistir ou baixar o MP4 narrado em português (1 min 25 s)](docs/demo/demonstracao.mp4)
+
+![Demonstração da importação e da conferência de uma pendência na Tabela 27](docs/demo/fluxo.gif)
+
+O vídeo percorre a importação do PDF, a fila de conferência, a errata, o Agente IA e a exportação da prévia do Excel. A gravação usa o PDF fictício do case e um banco temporário.
+
+<details>
+<summary>Ver imagens do aplicativo</summary>
+
+| Página inicial e fila de conferência | Revisão com evidência do PDF |
+|---|---|
+| ![Página inicial com a fila de conferência do último lote](docs/demo/01-pagina-inicial.png) | ![Variação do Sofá Jatobá sinalizada, com o trecho da página 2](docs/demo/02-conferencia.png) |
+| **Dashboard do lote** | **Agente IA com referência à fonte** |
+| ![Dashboard com indicadores da Tabela 27](docs/demo/03-dashboard.png) | ![Agente IA respondendo sobre o frete e apontando para o PDF](docs/demo/04-agente.png) |
+
+</details>
+
 ## Iniciar com Docker
 
 Use Docker Desktop com Compose v2 e GNU Make. Na raiz do projeto, coloque o PDF recebido em `entrada/Case_IA_Tabela_de_Precos_Exemplo.pdf` e execute o comando abaixo.
