@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help init up down logs status build test eval
+.PHONY: help init up down logs status build test eval modelo
 
 help:
 	@echo "make init    Constroi e inicia o aplicativo"
@@ -9,12 +9,17 @@ help:
 	@echo "make logs    Acompanha os logs"
 	@echo "make test    Testa com o PDF do case em entrada/"
 	@echo "make eval    Valida consultas, evidencias e MCP com o PDF do case"
+	@echo "make modelo  Prepara o modelo local do agente"
 	@echo "make down    Encerra o aplicativo e preserva o volume"
 
 init: up
 
 up:
 	docker compose up --build --detach --wait
+	docker compose exec -T app python agente_llm.py
+
+modelo:
+	docker compose exec -T app python agente_llm.py
 
 build:
 	docker compose build

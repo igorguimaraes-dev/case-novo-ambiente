@@ -11,7 +11,7 @@ from openpyxl import load_workbook
 from PIL import Image
 
 from app import create_app
-from consulta import EVAL_CASES
+from consulta import EVAL_CASES, consult
 from engine import SAMPLE, extract, priced, workbook
 
 
@@ -315,12 +315,9 @@ def consultation_database(batch, tmp_path):
 
 
 @pytest.mark.parametrize(("question", "expected", "refs", "phrases"), [case[1:] for case in EVAL_CASES])
-def test_consulta_eval(batch, consultation_database, monkeypatch, question, expected, refs, phrases):
-    monkeypatch.delenv("CASE_ANSWER_MODEL", raising=False)
-    _, client = consultation_database
-    response = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={"pergunta": question})
-    assert response.status_code == 200
-    result = response.json
+def test_consulta_eval(batch, consultation_database, question, expected, refs, phrases):
+    database, _ = consultation_database
+    result = consult(database, batch["sha256"], question)
     assert [item["price"] for item in result["items"]] == expected
     assert [[source["page"] for source in item["sources"]] for item in result["items"]] == refs
     assert all(phrase in result["answer"] for phrase in phrases)
@@ -357,34 +354,141 @@ def test_consulta_eval_mcp_uses_same_source(batch, consultation_database):
     asyncio.run(run())
 
 
-def test_consulta_eval_model_falls_back_if_it_invents_a_price(monkeypatch):
-    from consulta import generate_narrative
-
-    monkeypatch.setenv("CASE_ANSWER_MODEL", "test-model")
-    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
-    result = dict(answer="O preço é R$ 7.940,00.", items=[{"price": 794000}], mode="local")
-
-    def respond(request, **kwargs):
-        sent = json.loads(request.data)
-        assert sent["store"] is False
-        assert "7.940,00" in sent["input"]
-        return BytesIO(json.dumps({"status": "completed", "output": [
-            {"content": [{"type": "output_text", "text": "O preço é R$ 8.500,00."}]},
-        ]}).encode())
-
-    monkeypatch.setattr("consulta.urlopen", respond)
-    assert generate_narrative("Qual é o preço?", result) == result
-
-
-def test_consulta_eval_uses_reviewed_price_and_preserves_unpriced_source(batch, consultation_database, monkeypatch):
-    monkeypatch.delenv("CASE_ANSWER_MODEL", raising=False)
+def test_consulta_eval_chat_model_can_answer_open_question_and_rejects_unknown_prices(batch, consultation_database, monkeypatch):
     _, client = consultation_database
+    url = f"/api/lotes/{batch['sha256']}/perguntar"
+
+    def respond(path, payload, timeout):
+        assert path == "/api/chat"
+        if "sobre_lote" in payload["format"]["properties"]:
+            return {"message": {"content": '{"sobre_lote":true}'}}
+        facts_line, history_line, question_line = payload["messages"][-1]["content"].splitlines()
+        assert question_line == "Mensagem atual: Me dê informações da tabela 27"
+        assert json.loads(history_line.removeprefix("Conversa anterior: ")) == [
+            {"pergunta": "Qual é o fornecedor?", "resposta": "Oficina Modelo Móveis."},
+        ]
+        facts = json.loads(facts_line.removeprefix("Dados do lote: "))
+        assert facts["tabela"] == "27" and facts["total_de_variacoes"] == 104
+        assert facts["vigente_a_partir_de"] == "04/01/2027"
+        assert "itens" not in facts
+        return {"message": {"content": json.dumps({"answer": "A tabela possui 104 variações.", "refs": []})}}
+
+    monkeypatch.setattr("agente_llm.ollama_request", respond)
+    request = {"pergunta": "Me dê informações da tabela 27", "historico": ["OLA", {
+        "pergunta": "Qual é o fornecedor?", "resposta": "Oficina Modelo Móveis.",
+    }]}
+    result = client.post(url, json=request)
+    assert result.status_code == 200
+    assert result.json["mode"] == "ollama" and result.json["answer"] == "A tabela possui 104 variações."
+    assert result.json["sources"][0]["pdf"].endswith("/pdf")
+    def unsupported_price(path, payload, timeout):
+        if "sobre_lote" in payload["format"]["properties"]:
+            return {"message": {"content": '{"sobre_lote":true}'}}
+        return {"message": {"content": json.dumps({"answer": "O preço é R$ 999.999.999,00.", "refs": []})}}
+
+    monkeypatch.setattr("agente_llm.ollama_request", unsupported_price)
+    assert client.post(url, json=request).status_code == 503
+
+
+def test_consulta_eval_chat_greeting_uses_model_without_loading_catalog(batch, consultation_database, monkeypatch):
+    _, client = consultation_database
+
+    def respond(path, payload, timeout):
+        assert path == "/api/chat" and timeout == 30
+        assert payload["messages"][-1]["content"].splitlines() == [
+            "Dados do lote: {}", "Conversa anterior: []", "Mensagem atual: OLA",
+        ]
+        return {"message": {"content": json.dumps({"answer": "Oi! Como posso ajudar com o lote?", "refs": []})}}
+
+    monkeypatch.setattr("agente_llm.ollama_request", respond)
+    url = f"/api/lotes/{batch['sha256']}/perguntar"
+    result = client.post(url, json={"pergunta": "OLA"})
+    assert result.status_code == 200
+    assert result.json["mode"] == "ollama" and result.json["answer"] == "Oi! Como posso ajudar com o lote?"
+    assert result.json["sources"] == []
+
+
+def test_consulta_eval_chat_keeps_other_tables_out_of_context(batch, consultation_database, monkeypatch):
+    _, client = consultation_database
+
+    def respond(path, payload, timeout):
+        assert payload["messages"][-1]["content"].splitlines()[:2] == [
+            'Dados do lote: {"tabela_selecionada":"27"}', "Conversa anterior: []",
+        ]
+        return {"message": {"content": json.dumps({"answer": "A tabela selecionada é a 27.", "refs": []})}}
+
+    monkeypatch.setattr("agente_llm.ollama_request", respond)
+    response = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={
+        "pergunta": "Quais são os preços da tabela nº 99?",
+        "historico": [{"pergunta": "Qual é o preço da Banqueta Alecrim?", "resposta": "R$ 1.390,00"}],
+    })
+    assert response.status_code == 200
+    assert response.json["items"] == response.json["sources"] == []
+
+
+def test_consulta_eval_chat_blocks_off_topic_generation(batch, consultation_database, monkeypatch):
+    _, client = consultation_database
+
+    def classify(path, payload, timeout):
+        assert payload["format"]["required"] == ["sobre_lote"]
+        return {"message": {"content": '{"sobre_lote":false}'}}
+
+    monkeypatch.setattr("agente_llm.ollama_request", classify)
+    response = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={"pergunta": "Qual a capital da França?"})
+    assert response.status_code == 200
+    assert response.json["mode"] == "limite_do_lote"
+    assert response.json["items"] == response.json["sources"] == []
+
+
+@pytest.mark.parametrize(("question", "fact"), [
+    ("me de infos sobre a tabela 27", "total_de_variacoes"),
+    ("quantidade de produtos e total de valores", "totais_da_tabela"),
+    ("produtos", "nomes_dos_produtos"),
+    ("valores", "faixa_de_precos"),
+    ("preços", "faixa_de_precos"),
+    ("quais os preços da tabela 27?", "faixa_de_precos"),
+    ("E como fica o frete para outras cidades?", "condicoes_recuperadas"),
+])
+def test_consulta_eval_chat_retrieves_facts_for_natural_questions(batch, consultation_database, monkeypatch, question, fact):
+    _, client = consultation_database
+
+    def respond(path, payload, timeout):
+        assert "answer" in payload["format"]["properties"]
+        facts_line = payload["messages"][-1]["content"].splitlines()[0]
+        facts = json.loads(facts_line.removeprefix("Dados do lote: "))
+        if fact == "nomes_dos_produtos":
+            assert facts["quantidade_de_produtos"] == 14
+        else:
+            assert facts[fact]
+        if fact == "totais_da_tabela":
+            assert facts["quantidade_de_produtos"] == 14 and facts[fact][0]["soma_dos_precos_unitarios"].startswith("R$")
+        if fact == "condicoes_recuperadas":
+            assert any("frete é cotado à parte" in line for line in facts[fact])
+        if fact == "faixa_de_precos":
+            period, = facts[fact]
+            assert period["menor_preco"].startswith("R$") and period["maior_preco"].startswith("R$")
+        return {"message": {"content": '{"answer":"Encontrei no lote.","refs":[]}'}}
+
+    monkeypatch.setattr("agente_llm.ollama_request", respond)
+    response = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={"pergunta": question})
+    assert response.status_code == 200 and response.json["mode"] == "ollama"
+    if fact == "nomes_dos_produtos":
+        assert "Sofá Jatobá" in response.json["answer"]
+    if fact == "condicoes_recuperadas":
+        assert response.json["sources"][0]["page"] == 1
+    if fact == "faixa_de_precos":
+        assert len(response.json["items"]) == 2
+        assert response.json["items"][0]["price"] < response.json["items"][1]["price"]
+
+
+def test_consulta_eval_uses_reviewed_price_and_preserves_unpriced_source(batch, consultation_database):
+    database, client = consultation_database
     url = f"/api/lotes/{batch['sha256']}"
     item = next(row for row in batch["items"] if (row["code"], row["option"]) == ("IPE-01", "Couro"))
     assert client.post(f"{url}/revisao/{item['id']}", json={
         "decision": "Conferido", "author": "Analista", "note": "Preço confirmado", "manual_price": "1.000,00",
     }).status_code == 200
-    response = client.post(url + "/perguntar", json={"pergunta": "Quanto custa o IPE-01 em couro?"}).json
+    response = consult(database, batch["sha256"], "Quanto custa o IPE-01 em couro?")
     assert response["items"][0]["price"] == 100000
     assert "Preço manual" in response["answer"] and "PDF trazia sob consulta" in response["answer"]
 
@@ -427,17 +531,15 @@ def test_readable_review_urls_keep_legacy_links_and_distinguish_imports(batch, t
     assert client.get("/lotes/tabela-27-2/revisao").status_code == 200
 
 
-def test_consulta_eval_followup_keeps_selected_item_and_rejects_unknown_product(batch, consultation_database, monkeypatch):
-    monkeypatch.delenv("CASE_ANSWER_MODEL", raising=False)
-    _, client = consultation_database
-    url = f"/api/lotes/{batch['sha256']}/perguntar"
-    initial = client.post(url, json={"pergunta": "Quanto custa ALE-65 Freijó em 31/01/2027?"}).json
+def test_consulta_eval_followup_keeps_selected_item_and_rejects_unknown_product(batch, consultation_database):
+    database, client = consultation_database
+    initial = consult(database, batch["sha256"], "Quanto custa ALE-65 Freijó em 31/01/2027?")
     assert initial["items"][0]["price"] == 139000
     context_id = initial["items"][0]["id"]
-    followup = client.post(url, json={"pergunta": "E em 01/02/2027?", "contexto": context_id}).json
+    followup = consult(database, batch["sha256"], "E em 01/02/2027?", context_item=context_id)
     assert followup["items"][0]["id"] == context_id
     assert followup["items"][0]["price"] == 165000
-    outside = client.post(url, json={"pergunta": "E a Cadeira Inexistente?", "contexto": context_id}).json
+    outside = consult(database, batch["sha256"], "E a Cadeira Inexistente?", context_item=context_id)
     assert outside["items"] == []
     assert client.post("/api/lotes/inexistente/perguntar",
                        json={"pergunta": "E em 01/02/2027?", "contexto": context_id}).status_code == 404

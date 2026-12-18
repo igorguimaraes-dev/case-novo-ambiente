@@ -750,7 +750,6 @@ function initTableAssistant(getContext) {
   const question = $("table-question");
   const transcript = $("chat-messages");
   const viewport = $("chat-scroll");
-  const suggestions = $("chat-suggestions");
   const submit = $("ask-table");
   const threads = new Map();
   let displayed = null;
@@ -767,19 +766,29 @@ function initTableAssistant(getContext) {
 
   function scrollToLatest() { viewport.scrollTop = viewport.scrollHeight; }
 
+  function welcomeMessage() {
+    const entry = message("agent", "");
+    const text = entry.querySelector(".chat-text");
+    "Como posso ajudar hoje?".split(" ").forEach((word, index) => {
+      const segment = node("span", word, "chat-welcome-word");
+      segment.style.setProperty("--word-index", index);
+      if (index) text.append(" ");
+      text.append(segment);
+    });
+    return entry;
+  }
+
   function showThread(context) {
-    const key = context?.id ?? null;
+    if (!context) return;
+    const key = context.id;
     if (key === displayed && transcript.childElementCount) return;
     displayed = key;
     if (!threads.has(key)) {
-      threads.set(key, { lastItem: null, busy: false, messages: [
-        message("agent", "Olá! Posso consultar preços, vigências e correções deste lote. Quando encontrar uma resposta, mostro o trecho do PDF para você conferir."),
-      ] });
+      threads.set(key, { lastItem: null, busy: false, turns: [], messages: [welcomeMessage()] });
     }
     const thread = threads.get(key);
     transcript.replaceChildren(...thread.messages);
     question.value = "";
-    suggestions.hidden = thread.messages.length > 1;
     submit.disabled = thread.busy;
     scrollToLatest();
   }
@@ -795,10 +804,13 @@ function initTableAssistant(getContext) {
     thread.busy = true;
     submit.disabled = true;
     question.value = "";
-    suggestions.hidden = true;
     const sent = message("user", text);
-    const reply = message("agent", "Consultando o lote…");
+    const reply = message("agent", "");
     const answer = reply.querySelector(".chat-text");
+    const dots = node("span", "", "chat-typing");
+    dots.setAttribute("aria-hidden", "true");
+    dots.append(node("span"), node("span"), node("span"));
+    answer.append(node("span", "Preparando resposta", "sr-only"), dots);
     const sources = node("ul", "", "chat-sources");
     sources.setAttribute("aria-label", "Fontes da resposta");
     thread.messages.push(sent, reply);
@@ -807,11 +819,13 @@ function initTableAssistant(getContext) {
     try {
       const result = await request("/api/lotes/" + encodeURIComponent(context.id) + "/perguntar", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pergunta: text, data: context.date, contexto: thread.lastItem }),
+        signal: AbortSignal.timeout(125000),
+        body: JSON.stringify({ pergunta: text, data: context.date, contexto: thread.lastItem, historico: thread.turns }),
       });
       answer.textContent = result.answer;
+      thread.turns = [...thread.turns, { pergunta: text, resposta: result.answer.slice(0, 800) }].slice(-3);
       const ids = [...new Set(result.items.map((row) => row.id))];
-      thread.lastItem = ids.length === 1 ? ids[0] : null;
+      if (ids.length) thread.lastItem = ids.length === 1 ? ids[0] : null;
       for (const row of result.items) {
         const entry = node("li");
         entry.append(node("strong", row.code + " · " + displayDate(row.date)));
@@ -831,9 +845,21 @@ function initTableAssistant(getContext) {
         }
         sources.append(entry);
       }
+      for (const source of result.sources ?? []) {
+        const entry = node("li");
+        const link = node("a", source.label);
+        link.href = source.pdf;
+        link.target = "_blank";
+        link.rel = "noopener";
+        entry.append(link);
+        sources.append(entry);
+      }
       if (sources.childElementCount) reply.querySelector(".chat-bubble").append(sources);
     } catch (error) {
-      answer.textContent = error.message;
+      answer.textContent = error.name === "TimeoutError"
+        ? "A resposta demorou mais que o esperado. Tente enviar a mensagem novamente."
+        : error.message;
+      if (displayed === context.id && !question.value) question.value = text;
     } finally {
       thread.busy = false;
       if (displayed === context.id) {
@@ -848,13 +874,6 @@ function initTableAssistant(getContext) {
       form.requestSubmit();
     }
   };
-  for (const example of document.querySelectorAll("[data-question]")) {
-    example.onclick = () => {
-      if (submit.disabled) return;
-      question.value = example.dataset.question;
-      form.requestSubmit();
-    };
-  }
   showThread(getContext());
   return { refresh: () => showThread(getContext()) };
 }
@@ -934,7 +953,7 @@ function initHomeAgent() {
 }
 
 function initReview() {
-  initTableAssistant(() => lot && { id: lot.sha256, date: $("date").value });
+  const chat = initTableAssistant(() => lot && { id: lot.sha256, date: $("date").value });
   $("dashboard-nav").onclick = (event) => {
     if (!lot || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -942,6 +961,7 @@ function initReview() {
     page = 0;
     saveReviewUrl(true);
     render();
+    chat.refresh();
   };
   $("product-chart-mode").onchange = () => renderProductChart(lot.items);
   $("dashboard-audit").onclick = () => {
@@ -963,8 +983,11 @@ function initReview() {
   document.querySelectorAll("[data-filter]").forEach((button) => {
     button.onclick = () => { filter = button.dataset.filter; page = 0; saveReviewUrl(true); render(); };
   });
-  window.addEventListener("popstate", () => loadReview().catch(showError));
-  loadReview().catch(showError);
+  const openReview = () => loadReview().then(() => {
+    if (filter === "dashboard") chat.refresh();
+  }).catch(showError);
+  window.addEventListener("popstate", openReview);
+  openReview();
 }
 
 if ($("example")) {

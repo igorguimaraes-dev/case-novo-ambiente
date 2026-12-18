@@ -22,7 +22,7 @@ Abra <http://127.0.0.1:8000> e use **Nova importação** para selecionar o PDF d
 | `make test` | Executa os testes com o PDF original em `entrada/` |
 | `make down` | Encerra o serviço e preserva o volume SQLite |
 
-Sem GNU Make, use `docker compose up --build --detach --wait` para iniciar e `docker compose down` para encerrar. Se a porta 8000 estiver ocupada, no PowerShell, use `$env:PORT = '8001'` antes de executar `make init` e abra <http://127.0.0.1:8001>.
+Sem GNU Make, inicie com `docker compose up --build --detach --wait` e prepare o modelo com `docker compose exec -T app python agente_llm.py`. Encerre com `docker compose down`. Se a porta 8000 estiver ocupada, no PowerShell, use `$env:PORT = '8001'` antes de executar `make init` e abra <http://127.0.0.1:8001>.
 
 O Compose disponibiliza a interface apenas no computador local. O volume nomeado `lotes` guarda as importações e revisões entre reinicializações.
 
@@ -66,9 +66,11 @@ Na tela de revisão, **Alterações** mostra cada edição salva no lote, com o 
 
 ## Consulta com evidências, MCP e avaliações
 
-Na página inicial, clique em **Agente IA** para conversar sobre o último lote importado ou selecionar outro lote disponível. Cada lote tem sua própria conversa enquanto a página estiver aberta. A seção **Avaliação da consulta** roda os casos da Tabela 27. No **Dashboard**, o chat consulta o lote aberto. Informe o nome completo ou o código e, se necessário, a variação. Depois de uma consulta que identifique uma única variação, é possível continuar com **E em 01/02/2027?**. Datas na pergunta têm precedência sobre a data selecionada.
+Na página inicial, clique em **Agente IA** para conversar sobre o último lote importado ou selecionar outro lote disponível. Cada lote tem sua própria conversa enquanto a página estiver aberta. O agente usa as três trocas mais recentes para interpretar perguntas de continuação e consulta como fonte os dados do lote selecionado. Para consultar outra tabela, selecione a importação correspondente. A seção **Avaliação da consulta** roda os casos de recuperação de dados da Tabela 27. No **Dashboard**, o chat consulta o lote aberto. Para perguntas sobre preço, o nome do produto, o código ou a variação ajudam a identificar o item. Depois de uma consulta que identifique uma única variação, é possível continuar com **E em 01/02/2027?**. Datas na pergunta têm precedência sobre a data selecionada.
 
-A consulta recupera os registros do lote no SQLite, aplica as mesmas regras usadas na planilha e devolve o preço e os links para as páginas e os destaques do PDF. Por padrão, a resposta é montada localmente. Para habilitar geração com um modelo, configure `CASE_ANSWER_MODEL` e `OPENAI_API_KEY` no ambiente ou no arquivo local `.env` e execute `make init`. Essa opção envia a pergunta e os fatos recuperados à API da OpenAI. Se ela falhar, a resposta local continua disponível. [Guia da API da OpenAI](https://developers.openai.com/api/docs/quickstart)
+O chat usa RAG com **LangChain**. A busca trabalha com os trechos do PDF e os dados extraídos que estão no SQLite para o lote selecionado. Ela prioriza códigos, nomes e acabamentos e recupera condições comerciais quando solicitadas. O aplicativo calcula preços e totais com as revisões salvas e passa os dados relevantes, a pergunta e o contexto da conversa para o **Qwen3 1.7B** no **Ollama** local. As referências incluem links para o PDF. A soma dos preços considera uma vez o valor aplicável de cada variação com preço na data consultada. [Retriever do LangChain](https://reference.langchain.com/python/langchain-core/retrievers/BaseRetriever) · [API de chat do Ollama](https://docs.ollama.com/api/chat)
+
+`make init` prepara o modelo no volume `modelos`. A primeira execução precisa de conexão para baixar a imagem e o modelo de cerca de 1,4 GB. Depois do download, a conversa funciona localmente, sem chave ou cobrança por chamada. O aplicativo usa `CASE_ANSWER_MODEL` para escolher o modelo e `CASE_OLLAMA_URL` para localizar o Ollama. No Docker, o serviço fica na rede interna do projeto. Na execução direta, inicie o Ollama localmente e baixe o modelo com `ollama pull qwen3:1.7b`. [Qwen3 1.7B no catálogo do Ollama](https://ollama.com/library/qwen3:1.7b)
 
 ### Cliente MCP
 
@@ -82,7 +84,7 @@ As ferramentas de leitura são `listar_lotes`, para obter o identificador, e `co
 
 ### Evals
 
-**Executar avaliação**, no painel inicial do agente, roda seis perguntas sobre os dados originais da Tabela 27 e mostra o resultado de cada caso. Suas revisões ficam preservadas. No terminal, `make eval` inclui também testes de integração MCP e outros cenários, com o PDF original em `entrada/` e um banco temporário.
+**Executar avaliação**, no painel inicial do agente, roda seis verificações de recuperação sobre os dados originais da Tabela 27. Suas revisões ficam preservadas. No terminal, `make eval` inclui também testes de integração MCP e do contrato com o modelo, com o PDF original em `entrada/` e um banco temporário. O chat usa o modelo local para a redação das respostas.
 
 ## Implementação e escopo
 

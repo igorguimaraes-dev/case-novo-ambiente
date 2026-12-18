@@ -11,7 +11,8 @@ from urllib.parse import urlencode
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 from pdfplumber.utils.exceptions import PdfminerException
 
-from consulta import DEFAULT_DB, consult, evaluate_questions, generate_narrative
+from agente_llm import ModelUnavailable, answer_with_model
+from consulta import DEFAULT_DB, evaluate_questions
 from engine import (SAMPLE, extract, highlighted_excerpt, manual_price_cents, page_image, priced,
                     quality_summary, recover_source_locations, revision_changes, variation_key, workbook)
 
@@ -239,12 +240,15 @@ def create_app(database=None):
             abort(400, "Informe a pergunta em formato JSON.")
         question = data.get("pergunta")
         try:
-            result = consult(path, identifier, question, data.get("data"), data.get("contexto"))
+            result = answer_with_model(path, identifier, question, data.get("data"),
+                                       data.get("contexto"), data.get("historico"))
         except LookupError as error:
             abort(404, str(error))
         except ValueError as error:
             abort(400, str(error))
-        return jsonify(generate_narrative(question, result))
+        except ModelUnavailable as error:
+            return jsonify(error=str(error)), 503
+        return jsonify(result)
 
     @app.post("/api/lotes/<identifier>/avaliar")
     def evaluate_table(identifier):
