@@ -25,7 +25,7 @@ PRICE = rf"(?:{MONEY}|sob consulta|[—–-])"
 DAY = r"\d{2}/\d{2}/\d{4}"
 GRADES = ["Grade 1", "Grade 2", "Grade 3", "Grade 4", "Couro"]
 SAMPLE_NAME = "Case_IA_Tabela_de_Precos_Exemplo.pdf"
-SAMPLE = Path(os.environ.get("CASE_SAMPLE_PDF", Path(__file__).with_name(SAMPLE_NAME)))
+SAMPLE = Path(os.environ.get("CASE_SAMPLE_PDF", Path(__file__).resolve().parents[1] / "entrada" / SAMPLE_NAME))
 PDF_RENDER_LOCK = Lock()
 
 

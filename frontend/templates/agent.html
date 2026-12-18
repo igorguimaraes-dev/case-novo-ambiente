@@ -1,0 +1,44 @@
+<button class="primary agent-trigger" id="open-agent" type="button" aria-haspopup="dialog" aria-controls="agent-dialog" aria-label="Agente IA" title="Agente IA">
+  <span class="agent-icon" aria-hidden="true"></span>
+</button>
+<dialog id="agent-dialog" class="agent-dialog" aria-labelledby="agent-title">
+  <header class="dialog-title agent-header">
+    <span class="chat-avatar" aria-hidden="true">✦</span>
+    <div>
+      <h2 id="agent-title">Agente IA</h2>
+      <p class="muted">Central de preços</p>
+    </div>
+    <button type="button" id="close-agent" aria-label="Fechar agente">×</button>
+  </header>
+  <p id="agent-lot" class="agent-lot muted" role="status"></p>
+  <div id="agent-empty" class="chat-scroll" hidden>
+    <div class="chat-message chat-agent">
+      <span class="chat-avatar" aria-hidden="true">✦</span>
+      <div class="chat-bubble">
+        <p class="chat-text" role="status">Não localizei nenhuma tabela importada. {% if has_sample %}Clique em <strong>Usar PDF do case</strong> para importar a tabela de exemplo.{% else %}Clique em <strong>Importar PDF</strong> e selecione o PDF do case.{% endif %}</p>
+        <div class="agent-empty-actions">
+          {% if has_sample %}
+            <button type="button" class="primary" id="agent-example">Usar PDF do case</button>
+          {% else %}
+            <a class="button primary" href="{{ url_for('new_import_page') }}">Importar PDF</a>
+          {% endif %}
+        </div>
+        <p id="agent-import-error" class="notice" role="alert" hidden></p>
+      </div>
+    </div>
+  </div>
+  <div id="agent-tools" hidden>
+    <div class="agent-lot-picker" id="agent-picker" hidden>
+      <label for="agent-lot-select">Lote importado</label>
+      <select id="agent-lot-select"></select>
+    </div>
+    <details class="agent-eval" id="agent-evaluation">
+      <summary>Avaliação da consulta</summary>
+      <p class="muted">Confira seis respostas usando a extração original da Tabela 27.</p>
+      <button type="button" id="run-eval">Executar avaliação</button>
+      <p id="eval-result" role="status" hidden></p>
+      <ul id="eval-cases" class="table-answer-sources" aria-label="Resultados da avaliação"></ul>
+    </details>
+    {% include "assistant.html" %}
+  </div>
+</dialog>

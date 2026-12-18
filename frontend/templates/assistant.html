@@ -1,0 +1,16 @@
+{% set prefix = assistant_prefix|default('') %}
+<section class="table-assistant" aria-labelledby="{{ prefix }}table-assistant-title">
+  <h3 id="{{ prefix }}table-assistant-title" class="sr-only">Conversa sobre a tabela</h3>
+  <div id="{{ prefix }}chat-scroll" class="chat-scroll" tabindex="0" aria-label="Histórico da conversa">
+    <div id="{{ prefix }}chat-messages" class="chat-messages" role="log" aria-label="Mensagens"></div>
+  </div>
+  <div class="chat-composer">
+    <div class="chat-presets" role="group" aria-label="Perguntas disponíveis">
+      {% for question, label in lot_questions.items() %}
+        <button type="button" data-lot-question="{{ question }}" disabled>{{ label }}</button>
+      {% endfor %}
+    </div>
+    <label class="sr-only" for="{{ prefix }}table-question">Mensagem para o Agente IA</label>
+    <textarea id="{{ prefix }}table-question" class="chat-disabled-input" rows="2" disabled>LLm em uso é gratuita e possui limitação de respostas</textarea>
+  </div>
+</section>

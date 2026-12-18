@@ -11,18 +11,25 @@ from urllib.parse import urlencode
 from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, url_for
 from pdfplumber.utils.exceptions import PdfminerException
 
-from agente_llm import ModelUnavailable, answer_with_model
-from consulta import DEFAULT_DB, evaluate_questions
-from engine import (SAMPLE, extract, highlighted_excerpt, manual_price_cents, page_image, priced,
+from .agente_llm import PRESET_QUESTIONS, ModelUnavailable, answer_with_model
+from .consulta import DEFAULT_DB, evaluate_questions
+from .engine import (SAMPLE, extract, highlighted_excerpt, manual_price_cents, page_image, priced,
                     quality_summary, recover_source_locations, revision_changes, variation_key, workbook)
 
 
 def create_app(database=None):
-    app = Flask(__name__)
+    frontend = Path(__file__).resolve().parents[1] / "frontend"
+    app = Flask(__name__, template_folder=str(frontend / "templates"),
+                static_folder=str(frontend / "static"), static_url_path="/static")
+    app.jinja_env.globals["lot_questions"] = PRESET_QUESTIONS
     app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
     path = Path(database or DEFAULT_DB)
     path.parent.mkdir(parents=True, exist_ok=True)
     ocr_lock = Lock()
+
+    @app.context_processor
+    def agent_sample_availability():
+        return {"has_sample": SAMPLE.is_file()}
 
     def connect():
         db = sqlite3.connect(path)
@@ -104,7 +111,7 @@ def create_app(database=None):
 
     @app.get("/")
     def index():
-        return render_template("index.html", view="home", has_sample=SAMPLE.is_file())
+        return render_template("index.html", view="home")
 
     @app.get("/importacoes")
     def imports_page():
@@ -116,7 +123,7 @@ def create_app(database=None):
 
     @app.get("/importacoes/nova")
     def new_import_page():
-        return render_template("index.html", view="upload", has_sample=SAMPLE.is_file())
+        return render_template("index.html", view="upload")
 
     @app.get("/lotes/<identifier>/revisao")
     def review_page(identifier):

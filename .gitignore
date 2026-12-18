@@ -3,10 +3,8 @@
 __pycache__/
 .pytest_cache/
 data/
-Case_IA_Tabela_de_Precos_Exemplo.pdf
+/Case_IA_Tabela_de_Precos_Exemplo.pdf
 entrega/precos.xlsx
 entrega/case.pdf
-entrega/demo-conferencia.png
-entrega/*-envio.zip
 entrada/*
 !entrada/.gitkeep

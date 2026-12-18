@@ -3,7 +3,7 @@ import argparse
 from datetime import date
 from pathlib import Path
 
-from engine import extract, workbook
+from .engine import extract, workbook
 
 
 def main():

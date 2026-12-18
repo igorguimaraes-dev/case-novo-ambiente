@@ -7,13 +7,13 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Paragraph
 from reportlab.pdfgen import canvas
 
-ROOT = Path(__file__).parent
+OUTPUT = Path(__file__).resolve().parents[1] / "entrega" / "case.pdf"
 W, H = 960, 540
-INK = HexColor("#15233b")
-MUTED = HexColor("#435470")
-BLUE = HexColor("#1b4cde")
-LINE = HexColor("#dce4f0")
-PALE = HexColor("#eff3ff")
+INK = HexColor("#161615")
+MUTED = HexColor("#575757")
+ACCENT = HexColor("#a21012")
+LINE = HexColor("#e1e1e1")
+PALE = HexColor("#f7efee")
 
 
 def paragraph(pdf, text, x, top, width, size=18, color=INK, bold=False):
@@ -28,7 +28,7 @@ def paragraph(pdf, text, x, top, width, size=18, color=INK, bold=False):
 def base(pdf, number, title, subtitle, minutes):
     pdf.setFillColor(white)
     pdf.rect(0, 0, W, H, fill=1, stroke=0)
-    paragraph(pdf, "NOVO AMBIENTE / CASE PRÁTICO", 50, 502, 600, 12, BLUE, True)
+    paragraph(pdf, "NOVO AMBIENTE / CASE PRÁTICO", 50, 502, 600, 12, ACCENT, True)
     paragraph(pdf, title, 50, 464, 860, 34, INK, True)
     paragraph(pdf, subtitle, 50, 407, 860, 16, MUTED)
     pdf.setStrokeColor(LINE)
@@ -47,7 +47,8 @@ def rows(pdf, entries, top=345, interval=62):
 
 
 def build():
-    pdf = canvas.Canvas(str(ROOT / "case.pdf"), pagesize=(W, H))
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    pdf = canvas.Canvas(str(OUTPUT), pagesize=(W, H))
     pdf.setTitle("Novo Ambiente | Revisão de tabelas de preço")
 
     base(pdf, 1, "Do PDF ao preço conferido",
@@ -78,24 +79,19 @@ def build():
     pdf.showPage()
 
     base(pdf, 4, "Onde entram a IA e a conferência",
-         "O OCR interpreta a imagem. As regras comerciais determinam o preço aplicável.", "6–9 min · Fluxo proposto")
-    rows(pdf, [("1. Ler o documento", "Extrair texto e posição nas páginas digitais. Acionar OCR local para a página 5."),
-               ("2. Montar as variações", "Associar código, produto e opção. Aplicar erratas e vigência na data do pedido."),
-               ("3. Sinalizar exceções", "Expor a página, o trecho e o motivo do alerta. Uma leitura nítida ainda pode conter um preço errado."),
-               ("4. Conferir e exportar", "Analista registra a decisão. Compras confirma divergências. Excel preserva a evidência e as pendências.")])
+         "Da leitura do documento à decisão registrada com evidência.", "6–9 min · Desenho da solução")
+    rows(pdf, [("IA na entrada", "O RapidOCR reconhece as tabelas digitalizadas da página 5. Nas demais páginas úteis, a automação lê o texto do PDF."),
+               ("Regras comerciais", "A aplicação associa produto e variação, aplica erratas e vigência e sinaliza exceções com acesso à fonte."),
+               ("IA na consulta", "O Agente IA usa o OpenRouter e os dados do lote selecionado para responder com referência ao PDF."),
+               ("Conferência humana", "O analista consulta a evidência, registra responsável e observação e confirma o preço ou mantém a pendência.")])
     pdf.showPage()
 
     base(pdf, 5, "Demonstração da conferência",
-         "Importar o PDF, examinar uma exceção e exportar a prévia do lote.", "9–14 min · Demonstração")
-    screenshot = ROOT / "demo-conferencia.png"
-    if screenshot.exists():
-        pdf.drawImage(str(screenshot), 50, 67, width=555, height=307, preserveAspectRatio=True,
-                      anchor="c", mask="auto")
-    paragraph(pdf, "<b>JAT-02</b><br/>Grade 2 a R$ 1.389,00. A evidência aparece ao lado da linha. O valor fica pendente de confirmação.",
-              630, 342, 272, 17)
-    paragraph(pdf, "<b>CAM-01</b><br/>A errata justifica R$ 7.940,00. O valor original continua disponível para conferência.",
-              630, 228, 272, 17)
-    paragraph(pdf, "<b>XLSX</b><br/>Entregar Preços, Revisão e Controle.", 630, 119, 265, 16)
+         "Percurso no aplicativo com o PDF do case e a data inicial da Tabela 27.", "9–14 min · Demonstração")
+    rows(pdf, [("Usar PDF do case", "Importar a Tabela 27 e abrir a revisão com as 104 variações."),
+               ("Para revisar", "Abrir JAT-02, Grade 2. Conferir R$ 1.389,00 na página 2 e registrar a decisão humana."),
+               ("Evidência e histórico", "Comparar o valor original com a errata de CAM-01 e abrir Alterações para ver o antes e o depois."),
+               ("Exportar Excel", "Mostrar as abas Preços, Revisão, Controle e Alterações. O app sinaliza a prévia quando há pendências.")])
     pdf.showPage()
 
     base(pdf, 6, "O que foi verificado no exemplo",

@@ -12,14 +12,13 @@ RUN apt-get update \
     && install -d -o app -g app /app/data /entrada
 
 WORKDIR /app
-COPY requirements.txt .
-RUN python -m pip install --no-cache-dir -r requirements.txt
+COPY backend/requirements.txt backend/requirements.txt
+RUN python -m pip install --no-cache-dir -r backend/requirements.txt
 
-COPY app.py agente_llm.py consulta.py engine.py main.py mcp_server.py test_case.py ./
-COPY static/ static/
-COPY templates/ templates/
+COPY backend/ backend/
+COPY frontend/ frontend/
 COPY tests/ tests/
 
 USER app
 EXPOSE 8000
-CMD ["waitress-serve", "--listen=0.0.0.0:8000", "--call", "app:create_app"]
+CMD ["waitress-serve", "--listen=0.0.0.0:8000", "--call", "backend.app:create_app"]

@@ -5,7 +5,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from consulta import DEFAULT_DB, consult, read_database
+from .consulta import DEFAULT_DB, consult, read_database
 
 server = FastMCP("Novo Ambiente — Consulta de preços")
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)

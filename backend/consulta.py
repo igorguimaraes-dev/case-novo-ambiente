@@ -9,9 +9,9 @@ from pathlib import Path
 from unicodedata import combining, normalize
 from urllib.parse import quote
 
-from engine import CODE, priced
+from .engine import CODE, priced
 
-DEFAULT_DB = Path(os.environ.get("CASE_DB_PATH", Path(__file__).parent / "data" / "lotes.sqlite"))
+DEFAULT_DB = Path(os.environ.get("CASE_DB_PATH", Path(__file__).resolve().parents[1] / "data" / "lotes.sqlite"))
 MAX_QUESTION = 300
 QUERY_DATE = r"\b(?:\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2})\b"
 EVAL_CASES = [

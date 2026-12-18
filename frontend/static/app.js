@@ -87,12 +87,7 @@ function renderHistory() {
     const remove = node("button", "Excluir", "delete-record");
     remove.type = "button";
     remove.setAttribute("aria-label", "Excluir tabela " + entry.table + " de " + entry.supplier);
-    remove.onclick = () => {
-      selectedForDeletion = entry;
-      $("delete-lot-name").textContent = entry.supplier + " · Tabela " + entry.table;
-      $("delete-error").hidden = true;
-      $("delete-lot").showModal();
-    };
+    remove.onclick = () => openDelete(entry);
     const buttons = node("div", "", "record-actions");
     buttons.append(open, remove);
     action.append(buttons);
@@ -111,7 +106,14 @@ function renderHistory() {
   $("records").replaceChildren(...rows);
 }
 
-function initDelete() {
+function openDelete(entry) {
+  selectedForDeletion = entry;
+  $("delete-lot-name").textContent = entry.supplier + " · Tabela " + entry.table;
+  $("delete-error").hidden = true;
+  $("delete-lot").showModal();
+}
+
+function initDelete(onDeleted) {
   const dialog = $("delete-lot");
   const confirm = $("confirm-delete");
   const cancel = $("cancel-delete");
@@ -128,10 +130,7 @@ function initDelete() {
     try {
       await request("/api/lotes/" + encodeURIComponent(id), { method: "DELETE" });
       dialog.close();
-      records = records.filter((entry) => entry.id !== id);
-      renderHistory();
-      $("history-title").focus();
-      notify("Lote excluído.", true);
+      onDeleted(id);
     } catch (error) {
       errorMessage.textContent = error.message;
       errorMessage.hidden = false;
@@ -193,7 +192,7 @@ async function loadReview() {
   const linkedItem = lot.items.find((row) => String(row.id) === query.get("item"));
   selected = firstPending ? firstPending.id : linkedItem?.id ?? null;
   $("workspace").setAttribute("aria-busy", "false");
-  $("review-toolbar").hidden = $("split").hidden = $("export").hidden = false;
+  $("review-toolbar").hidden = $("split").hidden = $("review-actions").hidden = false;
   $("supplier").textContent = lot.supplier;
   $("metadata").textContent = lot.filename + " · " + lot.pages.length + " páginas · Vigência " + displayDate(lot.start);
   if (lot.issues.length) notify("Lote incompleto. " + lot.issues.join(" · "));
@@ -676,27 +675,33 @@ function renderInspector(row, force = false) {
 
 function showError(error) { notify(error.message); }
 
-async function importPdf(data, control) {
+async function importPdf(data, control, errorOutput = $("upload-error")) {
   if (importing) return;
   importing = true;
   control.disabled = true;
   if ($("pdf-file")) $("pdf-file").disabled = true;
   const label = control.textContent;
   control.textContent = "Processando PDF…";
-  if ($("upload-error")) $("upload-error").hidden = true;
+  if (errorOutput) errorOutput.hidden = true;
   try {
     const result = await request("/api/lotes", { method: "POST", body: data });
     location.assign(result.review_url + "?importado=1");
   } catch (error) {
-    if ($("upload-error")) {
-      $("upload-error").textContent = error.message;
-      $("upload-error").hidden = false;
+    if (errorOutput) {
+      errorOutput.textContent = error.message;
+      errorOutput.hidden = false;
     } else showError(error);
     control.textContent = label;
     control.disabled = false;
     if ($("pdf-file")) $("pdf-file").disabled = false;
     importing = false;
   }
+}
+
+function importCasePdf(control, errorOutput) {
+  const data = new FormData();
+  data.set("example", "1");
+  return importPdf(data, control, errorOutput);
 }
 
 function setUploadFile(file) {
@@ -745,12 +750,10 @@ async function loadGlobalAudit() {
   renderAudit(auditLots, searchTerms($("audit-search").value), false);
 }
 
-function initTableAssistant(getContext) {
-  const form = $("ask-table-form");
-  const question = $("table-question");
-  const transcript = $("chat-messages");
-  const viewport = $("chat-scroll");
-  const submit = $("ask-table");
+function initTableAssistant(root, getContext) {
+  const buttons = root.querySelectorAll("[data-lot-question]");
+  const transcript = root.querySelector(".chat-messages");
+  const viewport = root.querySelector(".chat-scroll");
   const threads = new Map();
   let displayed = null;
 
@@ -765,6 +768,9 @@ function initTableAssistant(getContext) {
   }
 
   function scrollToLatest() { viewport.scrollTop = viewport.scrollHeight; }
+  function setQuestionsDisabled(disabled) {
+    for (const button of buttons) button.disabled = disabled;
+  }
 
   function welcomeMessage() {
     const entry = message("agent", "");
@@ -788,22 +794,18 @@ function initTableAssistant(getContext) {
     }
     const thread = threads.get(key);
     transcript.replaceChildren(...thread.messages);
-    question.value = "";
-    submit.disabled = thread.busy;
+    setQuestionsDisabled(thread.busy);
     scrollToLatest();
   }
 
-  form.onsubmit = async (event) => {
-    event.preventDefault();
+  async function submitQuestion(text) {
     const context = getContext();
-    const text = question.value.trim();
-    if (!context || !text) return;
+    if (!context) return;
     showThread(context);
     const thread = threads.get(context.id);
     if (thread.busy) return;
     thread.busy = true;
-    submit.disabled = true;
-    question.value = "";
+    setQuestionsDisabled(true);
     const sent = message("user", text);
     const reply = message("agent", "");
     const answer = reply.querySelector(".chat-text");
@@ -819,7 +821,7 @@ function initTableAssistant(getContext) {
     try {
       const result = await request("/api/lotes/" + encodeURIComponent(context.id) + "/perguntar", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(125000),
+        signal: AbortSignal.timeout(110000),
         body: JSON.stringify({ pergunta: text, data: context.date, contexto: thread.lastItem, historico: thread.turns }),
       });
       answer.textContent = result.answer;
@@ -859,33 +861,34 @@ function initTableAssistant(getContext) {
       answer.textContent = error.name === "TimeoutError"
         ? "A resposta demorou mais que o esperado. Tente enviar a mensagem novamente."
         : error.message;
-      if (displayed === context.id && !question.value) question.value = text;
     } finally {
       thread.busy = false;
       if (displayed === context.id) {
-        submit.disabled = false;
+        setQuestionsDisabled(false);
         scrollToLatest();
       }
     }
-  };
-  question.onkeydown = (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      form.requestSubmit();
-    }
-  };
+  }
+  for (const button of buttons) button.onclick = () => submitQuestion(button.dataset.lotQuestion);
   showThread(getContext());
   return { refresh: () => showThread(getContext()) };
 }
 
-function initHomeAgent() {
+function initAgent() {
   const dialog = $("agent-dialog");
+  const empty = $("agent-empty");
+  const lotStatus = $("agent-lot");
   const run = $("run-eval");
   const result = $("eval-result");
   const cases = $("eval-cases");
   let selectedLot = null;
   const picker = $("agent-lot-select");
-  const chat = initTableAssistant(() => selectedLot && { id: selectedLot.id, date: selectedLot.start });
+  const currentLotId = document.body.dataset.lotId;
+  const chat = initTableAssistant(dialog.querySelector(".table-assistant"), () => {
+    if (!selectedLot) return null;
+    const reviewDate = selectedLot.id === currentLotId ? $("date")?.value : null;
+    return { id: selectedLot.id, date: reviewDate || selectedLot.start };
+  });
   function selectLot(lot) {
     if (selectedLot?.id !== lot?.id) {
       result.hidden = true;
@@ -893,21 +896,24 @@ function initHomeAgent() {
       $("agent-evaluation").open = false;
     }
     selectedLot = lot;
-    $("agent-lot").textContent = lot
-      ? lot.supplier + " · Tabela nº " + lot.table
-      : "Importe uma tabela para conversar com o agente.";
+    lotStatus.textContent = lot ? lot.supplier + " · Tabela nº " + lot.table : "";
+    lotStatus.hidden = !lot;
+    empty.hidden = Boolean(lot);
     $("agent-tools").hidden = !lot;
     $("agent-evaluation").hidden = lot?.table !== "27";
     if (lot) chat.refresh();
   }
   picker.onchange = () => selectLot(records.find((lot) => lot.id === picker.value));
   $("open-agent").onclick = async () => {
-    $("agent-lot").textContent = "Carregando lotes importados…";
+    lotStatus.textContent = "Carregando lotes importados…";
+    lotStatus.hidden = false;
+    empty.hidden = true;
+    $("agent-import-error").hidden = true;
     $("agent-tools").hidden = true;
     dialog.showModal();
     try {
       await loadImports();
-      const chosen = records.find((lot) => lot.id === selectedLot?.id) ?? records[0];
+      const chosen = records.find((lot) => lot.id === (selectedLot?.id ?? currentLotId)) ?? records[0];
       picker.replaceChildren(...records.map((lot) => {
         const option = node("option", lot.supplier + " · Tabela " + lot.table + " · " + importDate.format(new Date(lot.created)));
         option.value = lot.id;
@@ -917,9 +923,11 @@ function initHomeAgent() {
       if (chosen) picker.value = chosen.id;
       selectLot(chosen);
     } catch (error) {
-      $("agent-lot").textContent = error.message;
+      lotStatus.textContent = error.message;
     }
   };
+  const example = $("agent-example");
+  if (example) example.onclick = () => importCasePdf(example, $("agent-import-error"));
   $("close-agent").onclick = () => dialog.close();
   run.onclick = async () => {
     if (!selectedLot || run.disabled) return;
@@ -953,7 +961,11 @@ function initHomeAgent() {
 }
 
 function initReview() {
-  const chat = initTableAssistant(() => lot && { id: lot.sha256, date: $("date").value });
+  const chat = initTableAssistant($("dashboard-view").querySelector(".table-assistant"),
+    () => lot && { id: lot.sha256, date: $("date").value });
+  const remove = $("delete-current-lot");
+  remove.onclick = () => openDelete({ id: lot.sha256, supplier: lot.supplier, table: lot.table });
+  initDelete(() => location.assign(remove.dataset.returnUrl));
   $("dashboard-nav").onclick = (event) => {
     if (!lot || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -991,23 +1003,24 @@ function initReview() {
 }
 
 if ($("example")) {
-  $("example").onclick = () => {
-    const data = new FormData();
-    data.set("example", "1");
-    importPdf(data, $("example"));
-  };
+  $("example").onclick = () => importCasePdf($("example"));
 }
 if ($("records") || $("latest-lot")) {
   if ($("records")) {
     $("history-search").oninput = renderHistory;
     $("history-filter").onchange = renderHistory;
-    initDelete();
+    initDelete((id) => {
+      records = records.filter((entry) => entry.id !== id);
+      renderHistory();
+      $("history-title").focus();
+      notify("Lote excluído.", true);
+    });
   }
   window.addEventListener("pageshow", (event) => { if (event.persisted) loadImports().catch(showError); });
   loadImports().catch(showError);
 }
 if ($("upload-form")) initUpload();
-if ($("open-agent")) initHomeAgent();
+if ($("open-agent")) initAgent();
 if ($("audit-toggle")) initAuditToggle();
 if ($("audit-search")) {
   $("audit-search").oninput = () => renderAudit(auditLots, searchTerms($("audit-search").value), true);
@@ -1019,9 +1032,12 @@ window.addEventListener("pageshow", (event) => {
   // Returning from the newly imported lot can restore a frozen page with disabled controls.
   if (!event.persisted || !importing) return;
   importing = false;
-  if ($("example")) {
-    $("example").disabled = false;
-    $("example").textContent = "Usar PDF do case";
+  for (const id of ["example", "agent-example"]) {
+    const button = $(id);
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Usar PDF do case";
+    }
   }
   if ($("upload-submit")) {
     $("upload-submit").disabled = $("pdf-file").disabled = false;

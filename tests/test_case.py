@@ -10,9 +10,9 @@ import pytest
 from openpyxl import load_workbook
 from PIL import Image
 
-from app import create_app
-from consulta import EVAL_CASES, consult
-from engine import SAMPLE, extract, priced, workbook
+from backend.app import create_app
+from backend.consulta import EVAL_CASES, consult
+from backend.engine import SAMPLE, extract, priced, workbook
 
 
 @pytest.fixture(scope="module")
@@ -62,7 +62,7 @@ def test_workbook(batch):
 
 def test_all_printed_prices_against_manual_reference(batch):
     expected = {}
-    for line in Path("tests/precos-impressos.tsv").read_text(encoding="utf-8").splitlines():
+    for line in Path(__file__).with_name("precos-impressos.tsv").read_text(encoding="utf-8").splitlines():
         code, values = line.split("\t")
         expected[code] = [None if value == "-" else int(value) * 100 for value in values.split()]
     actual = defaultdict(list)
@@ -335,7 +335,7 @@ def test_consulta_eval_mcp_uses_same_source(batch, consultation_database):
     database, _ = consultation_database
 
     async def run():
-        server = StdioServerParameters(command=sys.executable, args=["mcp_server.py"],
+        server = StdioServerParameters(command=sys.executable, args=["-m", "backend.mcp_server"],
                                        env=dict(os.environ, CASE_DB_PATH=str(database)))
         async with stdio_client(server) as (reader, writer):
             async with ClientSession(reader, writer) as session:
@@ -358,11 +358,10 @@ def test_consulta_eval_chat_model_can_answer_open_question_and_rejects_unknown_p
     _, client = consultation_database
     url = f"/api/lotes/{batch['sha256']}/perguntar"
 
-    def respond(path, payload, timeout):
-        assert path == "/api/chat"
-        if "sobre_lote" in payload["format"]["properties"]:
-            return {"message": {"content": '{"sobre_lote":true}'}}
-        facts_line, history_line, question_line = payload["messages"][-1]["content"].splitlines()
+    def respond(messages, schema, name, max_tokens, timeout):
+        if "sobre_lote" in schema["properties"]:
+            return {"sobre_lote": True, "consulta": messages[-1]["content"].splitlines()[-1].removeprefix("Mensagem atual: ")}
+        facts_line, history_line, question_line = messages[-1]["content"].splitlines()
         assert question_line == "Mensagem atual: Me dê informações da tabela 27"
         assert json.loads(history_line.removeprefix("Conversa anterior: ")) == [
             {"pergunta": "Qual é o fornecedor?", "resposta": "Oficina Modelo Móveis."},
@@ -371,53 +370,148 @@ def test_consulta_eval_chat_model_can_answer_open_question_and_rejects_unknown_p
         assert facts["tabela"] == "27" and facts["total_de_variacoes"] == 104
         assert facts["vigente_a_partir_de"] == "04/01/2027"
         assert "itens" not in facts
-        return {"message": {"content": json.dumps({"answer": "A tabela possui 104 variações.", "refs": []})}}
+        return {"answer": "A tabela possui 104 variações.", "refs": []}
 
-    monkeypatch.setattr("agente_llm.ollama_request", respond)
+    monkeypatch.setattr("backend.agente_llm.openrouter_completion", respond)
     request = {"pergunta": "Me dê informações da tabela 27", "historico": ["OLA", {
         "pergunta": "Qual é o fornecedor?", "resposta": "Oficina Modelo Móveis.",
     }]}
     result = client.post(url, json=request)
     assert result.status_code == 200
-    assert result.json["mode"] == "ollama" and result.json["answer"] == "A tabela possui 104 variações."
+    assert result.json["mode"] == "openrouter" and result.json["answer"] == "A tabela possui 104 variações."
     assert result.json["sources"][0]["pdf"].endswith("/pdf")
-    def unsupported_price(path, payload, timeout):
-        if "sobre_lote" in payload["format"]["properties"]:
-            return {"message": {"content": '{"sobre_lote":true}'}}
-        return {"message": {"content": json.dumps({"answer": "O preço é R$ 999.999.999,00.", "refs": []})}}
+    def unsupported_price(messages, schema, name, max_tokens, timeout):
+        if "sobre_lote" in schema["properties"]:
+            return {"sobre_lote": True, "consulta": messages[-1]["content"].splitlines()[-1].removeprefix("Mensagem atual: ")}
+        return {"answer": "O preço é R$ 999.999.999,00.", "refs": []}
 
-    monkeypatch.setattr("agente_llm.ollama_request", unsupported_price)
+    monkeypatch.setattr("backend.agente_llm.openrouter_completion", unsupported_price)
     assert client.post(url, json=request).status_code == 503
 
 
 def test_consulta_eval_chat_greeting_uses_model_without_loading_catalog(batch, consultation_database, monkeypatch):
     _, client = consultation_database
 
-    def respond(path, payload, timeout):
-        assert path == "/api/chat" and timeout == 30
-        assert payload["messages"][-1]["content"].splitlines() == [
+    def respond(messages, schema, name, max_tokens, timeout):
+        assert name == "resposta_do_lote" and timeout == 65
+        assert messages[-1]["content"].splitlines() == [
             "Dados do lote: {}", "Conversa anterior: []", "Mensagem atual: OLA",
         ]
-        return {"message": {"content": json.dumps({"answer": "Oi! Como posso ajudar com o lote?", "refs": []})}}
+        return {"answer": "Oi! Como posso ajudar com o lote?", "refs": []}
 
-    monkeypatch.setattr("agente_llm.ollama_request", respond)
+    monkeypatch.setattr("backend.agente_llm.openrouter_completion", respond)
     url = f"/api/lotes/{batch['sha256']}/perguntar"
     result = client.post(url, json={"pergunta": "OLA"})
     assert result.status_code == 200
-    assert result.json["mode"] == "ollama" and result.json["answer"] == "Oi! Como posso ajudar com o lote?"
+    assert result.json["mode"] == "openrouter" and result.json["answer"] == "Oi! Como posso ajudar com o lote?"
     assert result.json["sources"] == []
+
+
+def test_consulta_eval_openrouter_free_fallback_uses_only_free_models(monkeypatch):
+    from io import BytesIO
+    from backend.agente_llm import openrouter_completion
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("OPENROUTER_MODEL", "z-ai/glm-5.3:free")
+
+    def complete(request, timeout):
+        payload = json.loads(request.data)
+        assert payload["models"] == ["z-ai/glm-5.3:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"]
+        return BytesIO(json.dumps({"model": payload["models"][1], "choices": [{"message": {"content": '{"answer":"Olá"}'}}]}).encode())
+
+    monkeypatch.setattr("backend.agente_llm.urlopen", complete)
+    assert openrouter_completion([], {}, "test", 100, 5)["_modelo"] == "nvidia/nemotron-3.5-super-vl:free"
+
+
+def test_consulta_eval_openrouter_quota_still_returns_a_local_summary(batch, consultation_database, monkeypatch):
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    _, client = consultation_database
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    calls = []
+
+    def rate_limited(request, timeout):
+        calls.append(json.loads(request.data)["response_format"]["json_schema"]["name"])
+        body = BytesIO(b'{"error":{"metadata":{"limit_source":"openrouter_free_tier_per_day"}}}')
+        raise HTTPError(request.full_url, 429, "Rate limited", {}, body)
+
+    monkeypatch.setattr("backend.agente_llm.urlopen", rate_limited)
+    url = f"/api/lotes/{batch['sha256']}/perguntar"
+    result = client.post(url, json={"pergunta": "me de um resumo da tabela 27"})
+    assert result.status_code == 200 and result.json["mode"] == "resumo_local"
+    assert "104 variações" in result.json["answer"]
+    assert result.json["sources"][0]["pdf"].endswith("/pdf")
+    assert calls == ["resposta_do_lote"]
+    result = client.post(url, json={"pergunta": "quais tecidos existem no lote?"})
+    assert result.status_code == 503 and "A conta atingiu a cota gratuita" in result.json["error"]
+
+
+def test_consulta_eval_openrouter_invalid_completion_still_returns_a_local_summary(batch, consultation_database, monkeypatch):
+    from io import BytesIO
+
+    _, client = consultation_database
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("backend.agente_llm.urlopen", lambda *args, **kwargs: BytesIO(b'{"choices":[{"message":{"content":""}}]}'))
+    result = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={"pergunta": "Resumo da tabela 27"})
+    assert result.status_code == 200 and result.json["mode"] == "resumo_local"
+    assert "104 variações" in result.json["answer"]
+
+
+def test_consulta_eval_openrouter_invalid_completion_still_lists_variations(batch, consultation_database, monkeypatch):
+    from io import BytesIO
+
+    _, client = consultation_database
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    calls = []
+
+    def complete(request, timeout):
+        calls.append(json.loads(request.data)["response_format"]["json_schema"]["name"])
+        content = '```json\n{"answer":"Lista de 14 produtos.","refs":[]}\n```' if len(calls) == 1 else ""
+        return BytesIO(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+
+    monkeypatch.setattr("backend.agente_llm.urlopen", complete)
+    url = f"/api/lotes/{batch['sha256']}/perguntar"
+    products = client.post(url, json={"pergunta": "produtos"})
+    assert products.status_code == 200 and products.json["mode"] == "openrouter"
+    result = client.post(url, json={"pergunta": "quais sao as variações?", "historico": [
+        {"pergunta": "produtos", "resposta": products.json["answer"]},
+    ]})
+    assert result.status_code == 200 and result.json["mode"] == "resumo_local"
+    assert "104 variações" in result.json["answer"] and "Sofá Jatobá ·" in result.json["answer"]
+    assert result.json["sources"][0]["pdf"].endswith("/pdf")
+    assert calls == ["resposta_do_lote", "resposta_do_lote"]
+
+
+def test_consulta_eval_question_menu_uses_selected_lot_when_openrouter_is_busy(batch, consultation_database, monkeypatch):
+    from backend.agente_llm import PRESET_QUESTIONS, OpenRouterBusy
+
+    _, client = consultation_database
+
+    def unavailable(messages, schema, name, max_tokens, timeout):
+        assert name == "resposta_do_lote"
+        raise OpenRouterBusy("Serviço indisponível.")
+
+    monkeypatch.setattr("backend.agente_llm.openrouter_completion", unavailable)
+    assert client.get("/").text.count("data-lot-question=") == len(PRESET_QUESTIONS) == 10
+    url = f"/api/lotes/{batch['sha256']}/perguntar"
+    for question in PRESET_QUESTIONS:
+        response = client.post(url, json={"pergunta": question})
+        assert response.status_code == 200, question
+        assert response.json["mode"] == "resumo_local"
+        assert response.json["sources"] or response.json["items"]
 
 
 def test_consulta_eval_chat_keeps_other_tables_out_of_context(batch, consultation_database, monkeypatch):
     _, client = consultation_database
 
-    def respond(path, payload, timeout):
-        assert payload["messages"][-1]["content"].splitlines()[:2] == [
+    def respond(messages, schema, name, max_tokens, timeout):
+        assert messages[-1]["content"].splitlines()[:2] == [
             'Dados do lote: {"tabela_selecionada":"27"}', "Conversa anterior: []",
         ]
-        return {"message": {"content": json.dumps({"answer": "A tabela selecionada é a 27.", "refs": []})}}
+        return {"answer": "A tabela selecionada é a 27.", "refs": []}
 
-    monkeypatch.setattr("agente_llm.ollama_request", respond)
+    monkeypatch.setattr("backend.agente_llm.openrouter_completion", respond)
     response = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={
         "pergunta": "Quais são os preços da tabela nº 99?",
         "historico": [{"pergunta": "Qual é o preço da Banqueta Alecrim?", "resposta": "R$ 1.390,00"}],
@@ -429,11 +523,11 @@ def test_consulta_eval_chat_keeps_other_tables_out_of_context(batch, consultatio
 def test_consulta_eval_chat_blocks_off_topic_generation(batch, consultation_database, monkeypatch):
     _, client = consultation_database
 
-    def classify(path, payload, timeout):
-        assert payload["format"]["required"] == ["sobre_lote"]
-        return {"message": {"content": '{"sobre_lote":false}'}}
+    def classify(messages, schema, name, max_tokens, timeout):
+        assert name == "consulta_do_lote"
+        return {"sobre_lote": False, "consulta": ""}
 
-    monkeypatch.setattr("agente_llm.ollama_request", classify)
+    monkeypatch.setattr("backend.agente_llm.openrouter_completion", classify)
     response = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={"pergunta": "Qual a capital da França?"})
     assert response.status_code == 200
     assert response.json["mode"] == "limite_do_lote"
@@ -448,13 +542,17 @@ def test_consulta_eval_chat_blocks_off_topic_generation(batch, consultation_data
     ("preços", "faixa_de_precos"),
     ("quais os preços da tabela 27?", "faixa_de_precos"),
     ("E como fica o frete para outras cidades?", "condicoes_recuperadas"),
+    ("quais variaçoesw", "quantidade_de_variacoes"),
 ])
 def test_consulta_eval_chat_retrieves_facts_for_natural_questions(batch, consultation_database, monkeypatch, question, fact):
     _, client = consultation_database
 
-    def respond(path, payload, timeout):
-        assert "answer" in payload["format"]["properties"]
-        facts_line = payload["messages"][-1]["content"].splitlines()[0]
+    def respond(messages, schema, name, max_tokens, timeout):
+        if name == "consulta_do_lote":
+            query = "quais variações do lote" if question == "quais variaçoesw" else question
+            return {"sobre_lote": True, "consulta": query}
+        assert "answer" in schema["properties"]
+        facts_line = messages[-1]["content"].splitlines()[0]
         facts = json.loads(facts_line.removeprefix("Dados do lote: "))
         if fact == "nomes_dos_produtos":
             assert facts["quantidade_de_produtos"] == 14
@@ -467,11 +565,11 @@ def test_consulta_eval_chat_retrieves_facts_for_natural_questions(batch, consult
         if fact == "faixa_de_precos":
             period, = facts[fact]
             assert period["menor_preco"].startswith("R$") and period["maior_preco"].startswith("R$")
-        return {"message": {"content": '{"answer":"Encontrei no lote.","refs":[]}'}}
+        return {"answer": "Encontrei no lote.", "refs": []}
 
-    monkeypatch.setattr("agente_llm.ollama_request", respond)
+    monkeypatch.setattr("backend.agente_llm.openrouter_completion", respond)
     response = client.post(f"/api/lotes/{batch['sha256']}/perguntar", json={"pergunta": question})
-    assert response.status_code == 200 and response.json["mode"] == "ollama"
+    assert response.status_code == 200 and response.json["mode"] == "openrouter"
     if fact == "nomes_dos_produtos":
         assert "Sofá Jatobá" in response.json["answer"]
     if fact == "condicoes_recuperadas":
@@ -479,6 +577,8 @@ def test_consulta_eval_chat_retrieves_facts_for_natural_questions(batch, consult
     if fact == "faixa_de_precos":
         assert len(response.json["items"]) == 2
         assert response.json["items"][0]["price"] < response.json["items"][1]["price"]
+    if fact == "quantidade_de_variacoes":
+        assert "Sofá Jatobá ·" in response.json["answer"]
 
 
 def test_consulta_eval_uses_reviewed_price_and_preserves_unpriced_source(batch, consultation_database):

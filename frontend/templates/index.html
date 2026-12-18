@@ -32,8 +32,7 @@
           <h1 id="hero-title">Tabelas de fornecedores</h1>
           <p>Importe o PDF, confira as variações com a fonte e exporte os preços para Excel.</p>
           <div class="actions">
-            <a class="button primary" id="landing-upload" href="{{ url_for('new_import_page') }}">↑ &nbsp; Importar PDF</a>
-            <button class="sample-button" id="example" {% if not has_sample %}hidden{% endif %}>Usar PDF do case</button>
+            <button type="button" class="primary" id="example" {% if not has_sample %}hidden{% endif %}>Usar PDF do case</button>
           </div>
         </div>
         <figure class="hero-art">
@@ -58,34 +57,6 @@
       </section>
       <a class="button history-link" href="{{ url_for('imports_page') }}">Ver histórico de importações →</a>
     </section>
-    <button class="primary agent-trigger" id="open-agent" type="button" aria-haspopup="dialog" aria-label="Agente IA" title="Agente IA">
-      <span class="agent-icon" aria-hidden="true"></span>
-    </button>
-    <dialog id="agent-dialog" class="agent-dialog" aria-labelledby="agent-title">
-      <header class="dialog-title agent-header">
-        <span class="chat-avatar" aria-hidden="true">✦</span>
-        <div>
-          <h2 id="agent-title">Agente IA</h2>
-          <p class="muted">Central de preços</p>
-        </div>
-        <button type="button" id="close-agent" aria-label="Fechar agente">×</button>
-      </header>
-      <p id="agent-lot" class="agent-lot muted" role="status"></p>
-      <div id="agent-tools" hidden>
-        <div class="agent-lot-picker" id="agent-picker" hidden>
-          <label for="agent-lot-select">Lote importado</label>
-          <select id="agent-lot-select"></select>
-        </div>
-        <details class="agent-eval" id="agent-evaluation">
-          <summary>Avaliação da consulta</summary>
-          <p class="muted">Confira seis respostas usando a extração original da Tabela 27.</p>
-          <button type="button" id="run-eval">Executar avaliação</button>
-          <p id="eval-result" role="status" hidden></p>
-          <ul id="eval-cases" class="table-answer-sources" aria-label="Resultados da avaliação"></ul>
-        </details>
-        {% include "assistant.html" %}
-      </div>
-    </dialog>
     {% elif view == "history" %}
       <section class="history" aria-labelledby="history-title">
         <header class="history-header">
@@ -109,15 +80,6 @@
           </table>
         </div>
       </section>
-      <dialog id="delete-lot" class="confirm-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
-        <h2 id="delete-title">Excluir lote?</h2>
-        <p id="delete-description">O PDF importado e as revisões de <strong id="delete-lot-name"></strong> serão removidos do aplicativo.</p>
-        <p id="delete-error" class="alert" role="alert" hidden></p>
-        <div class="actions">
-          <button type="button" id="cancel-delete" autofocus>Cancelar</button>
-          <button type="button" class="primary" id="confirm-delete">Excluir lote</button>
-        </div>
-      </dialog>
     {% elif view == "audit" %}
     <a class="text-button" href="{{ url_for('imports_page') }}">← Histórico de importações</a>
     {% include "audit.html" %}
@@ -129,7 +91,10 @@
           <h1 id="supplier">Carregando tabela…</h1>
           <p id="metadata" class="muted"></p>
         </div>
-        <a class="button primary" id="export" download hidden>Exportar Excel</a>
+        <div class="actions summary-actions" id="review-actions" hidden>
+          <button type="button" class="delete-record" id="delete-current-lot" data-return-url="{{ url_for('imports_page') }}">Excluir tabela</button>
+          <a class="button primary" id="export" download>Exportar Excel</a>
+        </div>
       </header>
       <section id="quality" class="quality-summary" aria-labelledby="quality-title" hidden>
         <h2 id="quality-title">Qualidade do lote</h2>
@@ -230,7 +195,9 @@
             <button type="button" id="dashboard-audit">Ver alterações →</button>
           </section>
         </div>
-        {% include "assistant.html" %}
+        {% with assistant_prefix="dashboard-" %}
+          {% include "assistant.html" %}
+        {% endwith %}
       </section>
     </section>
     {% elif view == "upload" %}
@@ -257,6 +224,18 @@
       <a href="{{ url_for('index') }}" class="button primary history-link">Voltar ao início</a>
     </section>
     {% endif %}
+    {% if view in ('history', 'review') %}
+    <dialog id="delete-lot" class="confirm-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+      <h2 id="delete-title">Excluir lote?</h2>
+      <p id="delete-description">O PDF importado e as revisões de <strong id="delete-lot-name"></strong> serão removidos do aplicativo.</p>
+      <p id="delete-error" class="alert" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" id="cancel-delete" autofocus>Cancelar</button>
+        <button type="button" class="primary" id="confirm-delete">Excluir lote</button>
+      </div>
+    </dialog>
+    {% endif %}
   </main>
+  {% include "agent.html" %}
 </body>
 </html>

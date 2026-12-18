@@ -6,7 +6,7 @@
 - **Flask, HTML, CSS, JavaScript e SQLite** para importar o PDF, comparar os preços com a fonte e registrar a revisão localmente.
 - **Docker, Docker Compose, Waitress e GNU Make** para iniciar o aplicativo em um ambiente reproduzível e manter os registros em um volume local.
 - **pytest e Playwright** para verificar regras de preço e percorrer o fluxo no navegador.
-- **SQLite, LangChain, Ollama com Qwen3 1.7B e MCP Python SDK** para buscar trechos e dados do lote, redigir respostas localmente e expor ferramentas de leitura. As avaliações automatizadas verificam a recuperação dos valores e das referências.
+- **LangChain e OpenRouter** para buscar dados do lote e gerar respostas no chat. **MCP Python SDK** expõe consultas de leitura. As avaliações automatizadas verificam a recuperação de valores e referências.
 - **ReportLab** para gerar o material de apresentação em PDF.
 
-O OCR reconhece os caracteres. Regras explícitas determinam qual preço se aplica, e a pessoa responsável registra a decisão quando o valor precisa ser confirmado. A execução roda localmente após a instalação das dependências.
+O OCR e a extração rodam localmente. Regras explícitas determinam o preço aplicável, e o analista registra a confirmação de valores sinalizados. Somente a geração de respostas do agente usa o OpenRouter e requer internet e uma chave de API.
